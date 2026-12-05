@@ -16,6 +16,7 @@ import { PasswordInput } from "@/components/ui/password-input";
 import { GhanaCardInput } from "@/components/ui/ghana-card-input";
 import { Label } from "@/components/ui/label";
 import { HumpLogoMark, SiteFooter } from "@/components/layout/SiteFooter";
+import { AnimatedPeopleBackground } from "@/components/layout/AnimatedPeopleBackground";
 
 export default function LoginPage() {
   const [mode, setMode] = useState<"staff" | "client">("staff");
@@ -52,17 +53,19 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-gradient-to-br from-teal-50 via-white to-amber-50">
-      <div className="flex-1 flex items-center justify-center p-4">
+    <div className="relative min-h-screen flex flex-col">
+      <AnimatedPeopleBackground />
+
+      <div className="relative z-10 flex-1 flex items-center justify-center p-4">
         <div className="w-full max-w-md space-y-5">
           <div className="text-center">
-            <Link href="/" className="inline-flex items-center gap-2">
-              <HumpLogoMark className="w-10 h-10" />
+            <Link href="/" className="inline-flex items-center gap-2 bg-white/80 backdrop-blur-sm px-4 py-2 rounded-full border border-white/80 shadow-sm">
+              <HumpLogoMark className="w-9 h-9" />
               <span className="font-bold text-xl text-teal-950">Hump Credit</span>
             </Link>
           </div>
 
-          <Card>
+          <Card className="bg-white/92 backdrop-blur-md shadow-lg">
             <CardHeader>
               <CardTitle>Sign In</CardTitle>
               <CardDescription>
@@ -203,7 +206,9 @@ export default function LoginPage() {
         </div>
       </div>
 
-      <SiteFooter />
+      <div className="relative z-10">
+        <SiteFooter />
+      </div>
     </div>
   );
 }
