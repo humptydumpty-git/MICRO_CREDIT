@@ -32,7 +32,7 @@ export default function HomePage() {
       </header>
 
       <main className="relative z-10 flex-1 max-w-6xl mx-auto px-4 py-12 sm:py-20 w-full">
-        <div className="text-center max-w-3xl mx-auto mb-14 rounded-2xl bg-white/75 backdrop-blur-sm border border-white/80 p-6 sm:p-10 shadow-sm">
+        <div className="text-center max-w-3xl mx-auto mb-14 rounded-2xl bg-white/90 backdrop-blur-md border border-white/90 p-6 sm:p-10 shadow-lg">
           <span className="inline-block px-3.5 py-1 rounded-full bg-teal-100 text-teal-800 text-xs font-semibold mb-4">
             Welcome to Hump Credit
           </span>
