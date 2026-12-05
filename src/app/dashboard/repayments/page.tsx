@@ -1,5 +1,6 @@
 import { getCurrentUser } from "@/lib/actions/auth";
 import { createClient } from "@/lib/supabase/server";
+import { canRecordPayments, normalizeRole } from "@/lib/utils/roles";
 import { DashboardHeader } from "@/components/layout/DashboardHeader";
 import { PaymentForm } from "@/components/forms/PaymentForm";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -10,6 +11,8 @@ export const dynamic = "force-dynamic";
 export default async function RepaymentsPage() {
   const current = await getCurrentUser();
   const profile = current?.profile;
+  const role = normalizeRole(profile?.role);
+  const canRecord = canRecordPayments(role);
 
   let loanOptions: Array<{
     id: string;
@@ -36,7 +39,7 @@ export default async function RepaymentsPage() {
         .order("created_at", { ascending: false }),
       supabase
         .from("transactions")
-        .select("id, amount, payment_method, reference, created_at, clients(full_name)")
+        .select("id, amount, payment_method, reference, created_at, clients(full_name, phone, email)")
         .eq("type", "repayment")
         .order("created_at", { ascending: false })
         .limit(20),
@@ -51,7 +54,18 @@ export default async function RepaymentsPage() {
       outstanding: Number(l.outstanding_balance),
     }));
 
-    recentPayments = (txns || []).map((t: any) => ({
+    const userEmail = (profile?.email || current?.user?.email || "").toLowerCase();
+    const userPhone = profile?.phone || "";
+    const filteredTxns =
+      role === "client"
+        ? (txns || []).filter(
+            (t: any) =>
+              (userEmail && t.clients?.email?.toLowerCase() === userEmail) ||
+              (userPhone && t.clients?.phone === userPhone)
+          )
+        : txns || [];
+
+    recentPayments = filteredTxns.map((t: any) => ({
       id: t.id,
       clientName: t.clients?.full_name || "Client",
       amount: Number(t.amount),
@@ -68,17 +82,23 @@ export default async function RepaymentsPage() {
       <DashboardHeader userName={profile?.full_name} userRole={profile?.role} active="repayments" />
 
       <main className="max-w-7xl mx-auto px-4 py-8">
-        <h1 className="text-2xl font-bold text-gray-900 mb-2">Repayments</h1>
+        <h1 className="text-2xl font-bold text-gray-900 mb-2">
+          {canRecord ? "Repayments" : "My Payments"}
+        </h1>
         <p className="text-gray-500 text-sm mb-8">
-          Record weekly installments and view recent payments
+          {canRecord
+            ? "Record weekly installments and view recent payments"
+            : "Your recorded loan installment payments"}
         </p>
 
-        <div className="grid lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-1">
-            <PaymentForm loans={loanOptions} />
-          </div>
+        <div className={canRecord ? "grid lg:grid-cols-3 gap-6" : ""}>
+          {canRecord && (
+            <div className="lg:col-span-1">
+              <PaymentForm loans={loanOptions} />
+            </div>
+          )}
 
-          <div className="lg:col-span-2">
+          <div className={canRecord ? "lg:col-span-2" : ""}>
             <Card>
               <CardHeader>
                 <CardTitle className="text-base">Recent Payments</CardTitle>
