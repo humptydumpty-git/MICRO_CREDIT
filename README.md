@@ -66,9 +66,15 @@ Open http://localhost:3000 → Sign up → use the dashboard.
 
 ## Deploy (Netlify)
 
-- Connect the GitHub repo
-- Add the same environment variables
-- Build command: `npm run build`
+This repository includes `netlify.toml` configured for Next.js 15 (`@netlify/plugin-nextjs`, Node 20, `npm run build`, publish `.next`).
+
+1. Connect the GitHub repo in Netlify (**Build command**: `npm run build`, **Publish directory**: `.next` — auto-loaded from `netlify.toml`).
+2. Add environment variables in **Netlify → Site configuration → Environment variables**:
+   - `NEXT_PUBLIC_SUPABASE_URL`
+   - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+3. Trigger a deploy.
+
+> Note: Ensure email signups are enabled in Supabase Auth if using `/signup`, and add your Netlify site URL (e.g. `https://your-site.netlify.app/**`) to Supabase **Authentication → URL Configuration → Redirect URLs**.
 
 ## Project Structure
 
