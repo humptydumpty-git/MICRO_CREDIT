@@ -14,8 +14,15 @@ import {
   canDisburse,
   canRecordPayments,
   isAdminOrManager,
+  normalizeRole,
 } from "@/lib/utils/roles";
 import { sendMicrocreditSms } from "@/lib/sms";
+import {
+  creditLoanDepositToSavings,
+  ensureClientSavingsAccount,
+  settleLoanDepositInSavings,
+} from "@/lib/actions/savings";
+import { syncCollateralOnDisbursement } from "@/lib/actions/collateral";
 
 export async function getLoans() {
   try {
@@ -337,11 +344,14 @@ export async function approveLoanApplication(
       return { success: false, message: "You do not have permission to approve loans." };
     }
 
-    const { data: app } = await supabase
-      .from("loan_applications")
-      .select("*, clients(full_name, phone)")
-      .eq("id", applicationId)
-      .single();
+    const [{ data: app }, { data: govSettings }] = await Promise.all([
+      supabase
+        .from("loan_applications")
+        .select("*, clients(full_name, phone)")
+        .eq("id", applicationId)
+        .single(),
+      supabase.from("mc_system_settings").select("*").eq("id", 1).maybeSingle(),
+    ]);
 
     if (!app) return { success: false, message: "Application not found." };
     if (app.status === "disbursed") {
@@ -351,12 +361,38 @@ export async function approveLoanApplication(
       return { success: false, message: "Rejected applications cannot be approved." };
     }
 
+    const makerCheckerEnabled = govSettings?.maker_checker_enabled ?? true;
+    const managerLimit = Number(govSettings?.branch_manager_approval_limit ?? 5000);
+    const normRole = normalizeRole(profile?.role);
+
+    if (makerCheckerEnabled && app.created_by === user.id) {
+      return {
+        success: false,
+        message:
+          "Maker-Checker policy: You created this loan application, so another Manager or Super Admin must approve it.",
+      };
+    }
+
+    if (Number(app.principal) > managerLimit && normRole !== "super_admin") {
+      return {
+        success: false,
+        message: `Tiered approval limit: Loans above GHS ${managerLimit.toLocaleString()} require Super Admin approval.`,
+      };
+    }
+
     const { error } = await supabase
       .from("loan_applications")
-      .update({ status: "approved" })
+      .update({
+        status: "approved",
+        approved_by: user.id,
+        approved_at: new Date().toISOString(),
+      })
       .eq("id", applicationId);
 
     if (error) return { success: false, message: error.message };
+
+    // Automatically ensure the client has a Savings Account upon loan approval
+    await ensureClientSavingsAccount(app.client_id, user.id, "loan_linked");
 
     await supabase.from("audit_logs").insert({
       user_id: user.id,
@@ -655,6 +691,27 @@ export async function disburseLoan(
     await supabase.rpc("mc_provision_client_portal", {
       p_client_id: app.client_id,
     });
+
+    // Automatically credit the 10% mandatory held deposit into the client's Savings Account
+    await creditLoanDepositToSavings(
+      app.client_id,
+      loan.id,
+      calc.depositAmount,
+      user.id
+    );
+
+    // Automatically register pledged collateral in Collateral Register
+    if (app.has_collateral) {
+      await syncCollateralOnDisbursement({
+        loanId: loan.id,
+        applicationId: app.id,
+        clientId: app.client_id,
+        collateralType: app.collateral_type === "cash" ? "cash" : "asset",
+        cashAmount: Number(app.collateral_cash_amount || 0),
+        description: app.collateral_description || null,
+        intakeBy: user.id,
+      });
+    }
 
     await supabase.from("audit_logs").insert({
       user_id: user.id,
@@ -1012,6 +1069,14 @@ export async function applyHeldDepositToLoan(
       })
       .eq("id", loan.id);
 
+    await settleLoanDepositInSavings(
+      loan.client_id,
+      loan.id,
+      appliedAmount,
+      "collateral_applied",
+      user.id
+    );
+
     await supabase.from("transactions").insert({
       loan_id: loan.id,
       client_id: loan.client_id,
@@ -1100,6 +1165,14 @@ export async function refundHeldDeposit(
         deposit_settled_at: nowIso,
       })
       .eq("id", loan.id);
+
+    await settleLoanDepositInSavings(
+      loan.client_id,
+      loan.id,
+      refundAmount,
+      "collateral_release",
+      user.id
+    );
 
     const ref = `REF-${loan.id.slice(0, 8).toUpperCase()}`;
     await supabase.from("transactions").insert({
@@ -1251,6 +1324,7 @@ export async function saveLoanAppraisal(
       .update({
         appraisal_notes: appraisalNotes.trim() || null,
         risk_flag: riskFlag || "low",
+        appraised_by: user.id,
       })
       .eq("id", applicationId);
 
@@ -1682,7 +1756,11 @@ export async function restructureLoan(
     await supabase.from("repayment_schedules").insert(newRows);
     await supabase
       .from("loans")
-      .update({ weekly_installment: newWeekly })
+      .update({
+        weekly_installment: newWeekly,
+        restructured_at: new Date().toISOString(),
+        restructure_notes: reason.trim() || "Borrower hardship reschedule",
+      })
       .eq("id", loan.id);
 
     await supabase.from("audit_logs").insert({

@@ -6,6 +6,7 @@ import { canManageUsers, normalizeRole } from "@/lib/utils/roles";
 import { DashboardHeader } from "@/components/layout/DashboardHeader";
 import { CreateStaffForm } from "@/components/admin/CreateStaffForm";
 import { BranchManagerCard } from "@/components/admin/BranchManagerCard";
+import { GovernanceSettingsCard } from "@/components/admin/GovernanceSettingsCard";
 import { UserManagementRow } from "@/components/admin/UserManagementRow";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
@@ -17,7 +18,7 @@ export default async function AdminPage() {
   if (!canManageUsers(role)) redirect("/dashboard");
 
   const supabase = await createClient();
-  const [{ data: profiles }, { data: auditLogs }, { data: branches }] =
+  const [{ data: profiles }, { data: auditLogs }, { data: branches }, { data: govSettings }] =
     await Promise.all([
       supabase
         .from("profiles")
@@ -29,6 +30,7 @@ export default async function AdminPage() {
         .order("created_at", { ascending: false })
         .limit(50),
       getBranches(),
+      supabase.from("mc_system_settings").select("*").eq("id", 1).maybeSingle(),
     ]);
 
   const staffManagers = (profiles || []).filter((p) => p.role !== "client");
@@ -56,6 +58,11 @@ export default async function AdminPage() {
           <CreateStaffForm />
           <BranchManagerCard branches={branches} managers={staffManagers} />
         </div>
+
+        <GovernanceSettingsCard
+          makerCheckerEnabled={govSettings?.maker_checker_enabled ?? true}
+          branchManagerLimit={Number(govSettings?.branch_manager_approval_limit ?? 5000)}
+        />
 
         <Card>
           <CardHeader>
