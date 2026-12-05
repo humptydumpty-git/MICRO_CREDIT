@@ -1,137 +1,322 @@
 import Link from "next/link";
-import { getCurrentUser } from "@/lib/actions/auth";
+import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { getCurrentUser } from "@/lib/actions/auth";
 import { formatCurrency } from "@/lib/calculations/loan";
 import { canViewReports, normalizeRole } from "@/lib/utils/roles";
 import { DashboardHeader } from "@/components/layout/DashboardHeader";
+import { CsvExportButton } from "@/components/reports/CsvExportButton";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-
-export const dynamic = "force-dynamic";
 
 export default async function ReportsPage() {
   const current = await getCurrentUser();
-  const profile = current?.profile;
-  const role = normalizeRole(profile?.role);
-  const allowed = canViewReports(role);
+  if (!current) redirect("/login");
 
-  let metrics = {
-    totalClients: 0,
-    activeLoans: 0,
-    outstandingBalance: 0,
-    depositsHeld: 0,
-    totalCollected: 0,
-    overdueCount: 0,
-  };
+  const role = normalizeRole(current.profile?.role);
+  if (!canViewReports(role)) redirect("/dashboard");
 
-  if (allowed) {
-    try {
-      const supabase = await createClient();
-      const todayDate = new Date().toISOString().slice(0, 10);
+  const supabase = await createClient();
+  const today = new Date();
+  const todayStr = today.toISOString().split("T")[0];
 
-      const [
-        { count: clientCount },
-        { data: loans },
-        { data: repayments },
-        { count: overdue },
-      ] = await Promise.all([
-        supabase.from("clients").select("id", { count: "exact", head: true }),
-        supabase.from("loans").select("status, outstanding_balance, deposit_amount"),
-        supabase.from("transactions").select("amount").eq("type", "repayment"),
-        supabase
-          .from("repayment_schedules")
-          .select("id", { count: "exact", head: true })
-          .neq("status", "paid")
-          .lt("due_date", todayDate),
-      ]);
+  const [
+    { data: loans },
+    { data: transactions },
+    { data: overdueSchedules },
+    { count: clientCount },
+  ] = await Promise.all([
+    supabase.from("loans").select("*, clients(id, full_name)"),
+    supabase
+      .from("transactions")
+      .select("*, clients(id, full_name)")
+      .order("created_at", { ascending: false })
+      .limit(200),
+    supabase
+      .from("repayment_schedules")
+      .select("*, loans(id, clients(id, full_name, phone))")
+      .lt("due_date", todayStr)
+      .neq("status", "paid")
+      .order("due_date", { ascending: true }),
+    supabase.from("clients").select("*", { count: "exact", head: true }),
+  ]);
 
-      const active = (loans || []).filter((l) => l.status === "active");
-      metrics = {
-        totalClients: clientCount ?? 0,
-        activeLoans: active.length,
-        outstandingBalance: active.reduce(
-          (s, l) => s + Number(l.outstanding_balance || 0),
-          0
-        ),
-        depositsHeld: active.reduce((s, l) => s + Number(l.deposit_amount || 0), 0),
-        totalCollected: (repayments || []).reduce(
-          (s, t) => s + Number(t.amount || 0),
-          0
-        ),
-        overdueCount: overdue ?? 0,
-      };
-    } catch {
-      // fallback zeros
-    }
-  }
+  const totalDisbursed = (loans || []).reduce(
+    (s, l) => s + Number(l.principal),
+    0
+  );
+  const totalRepayable = (loans || []).reduce(
+    (s, l) => s + Number(l.total_repayable),
+    0
+  );
+  const totalOutstanding = (loans || []).reduce(
+    (s, l) => s + Number(l.outstanding_balance),
+    0
+  );
+  const totalCollected = Math.max(0, totalRepayable - totalOutstanding);
+
+  // Delinquency Aging Buckets
+  const aging = { d1_7: 0, d8_30: 0, d31_plus: 0 };
+  (overdueSchedules || []).forEach((s) => {
+    const dueMs = new Date(s.due_date).getTime();
+    const diffDays = Math.floor((today.getTime() - dueMs) / (1000 * 60 * 60 * 24));
+    const bal = Math.max(0, Number(s.expected_amount) - Number(s.paid_amount));
+    if (diffDays <= 7) aging.d1_7 += bal;
+    else if (diffDays <= 30) aging.d8_30 += bal;
+    else aging.d31_plus += bal;
+  });
+
+  const txnCsvRows = (transactions || []).map((t) => {
+    const c = t.clients as unknown as { full_name: string } | null;
+    return [
+      t.created_at,
+      c?.full_name || "",
+      t.type,
+      Number(t.amount),
+      t.payment_method,
+      t.notes || "",
+    ];
+  });
+
+  const delinquencyCsvRows = (overdueSchedules || []).map((s) => {
+    const loan = s.loans as unknown as {
+      id: string;
+      clients: { full_name: string; phone: string } | null;
+    } | null;
+    return [
+      loan?.clients?.full_name || "",
+      loan?.clients?.phone || "",
+      s.week_number,
+      s.due_date,
+      Number(s.expected_amount) - Number(s.paid_amount),
+      s.status,
+    ];
+  });
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <DashboardHeader userName={profile?.full_name} userRole={profile?.role} active="reports" />
+    <>
+      <DashboardHeader
+        userName={current.profile?.full_name || current.user.email}
+        userRole={role}
+        active="reports"
+      />
 
-      <main className="max-w-7xl mx-auto px-4 py-8">
-        <h1 className="text-2xl font-bold text-gray-900 mb-2">Reports</h1>
-        <p className="text-gray-500 text-sm mb-8">
-          Portfolio performance and operational reports
-        </p>
+      <main className="max-w-7xl mx-auto px-4 py-6 sm:py-8 space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-bold text-gray-900">
+              Portfolio &amp; Delinquency Reports
+            </h1>
+            <p className="text-sm text-gray-500">
+              Live drill-down reports and CSV exports for transactions, delinquency aging,
+              and collections.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <CsvExportButton
+              filename={`hump-credit-transactions-${todayStr}.csv`}
+              headers={["Timestamp", "Client", "Type", "Amount", "Method", "Notes"]}
+              rows={txnCsvRows}
+              label="Export Ledger CSV"
+            />
+            <CsvExportButton
+              filename={`hump-credit-delinquency-${todayStr}.csv`}
+              headers={["Client", "Phone", "Week", "Due Date", "Overdue Balance", "Status"]}
+              rows={delinquencyCsvRows}
+              label="Export Delinquency CSV"
+            />
+          </div>
+        </div>
 
-        {!allowed ? (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <Card>
-            <CardContent className="py-8 text-center text-sm text-gray-600">
-              Portfolio reports are restricted to Super Admin and Loan Officer roles.{" "}
-              <Link href="/dashboard" className="text-teal-700 font-medium hover:underline">
-                Return to Overview
-              </Link>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-xs sm:text-sm text-gray-500">
+                Total Clients
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <p className="text-xl sm:text-2xl font-bold">{clientCount ?? 0}</p>
             </CardContent>
           </Card>
-        ) : (
-          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {[
-              {
-                title: "Portfolio Summary",
-                desc: "Active loans & outstanding principal + interest",
-                stat: `${metrics.activeLoans} active • ${formatCurrency(
-                  metrics.outstandingBalance
-                )}`,
-              },
-              {
-                title: "Collection Report",
-                desc: "Cumulative repayments collected",
-                stat: formatCurrency(metrics.totalCollected),
-              },
-              {
-                title: "Delinquency Report",
-                desc: "Unpaid installments past due date",
-                stat: `${metrics.overdueCount} overdue installments`,
-              },
-              {
-                title: "Client Register",
-                desc: "Registered clients across KYC statuses",
-                stat: `${metrics.totalClients} total clients`,
-              },
-              {
-                title: "Deposit Register",
-                desc: "10% collateral deposits held on active loans",
-                stat: formatCurrency(metrics.depositsHeld),
-              },
-              {
-                title: "Transaction Ledger",
-                desc: "Immutable record of disbursements, deposits & repayments",
-                stat: "Live in Supabase",
-              },
-            ].map((r) => (
-              <Card key={r.title} className="hover:border-teal-300 transition">
-                <CardHeader>
-                  <CardTitle className="text-base">{r.title}</CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <p className="text-sm text-gray-500">{r.desc}</p>
-                  <p className="text-sm text-teal-700 mt-3 font-semibold">{r.stat}</p>
-                </CardContent>
-              </Card>
-            ))}
-          </div>
-        )}
+
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-xs sm:text-sm text-gray-500">
+                Total Disbursed
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <p className="text-xl sm:text-2xl font-bold text-teal-700">
+                {formatCurrency(totalDisbursed)}
+              </p>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-xs sm:text-sm text-gray-500">
+                Total Collected
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <p className="text-xl sm:text-2xl font-bold text-green-700">
+                {formatCurrency(totalCollected)}
+              </p>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-xs sm:text-sm text-gray-500">
+                Outstanding Balance
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <p className="text-xl sm:text-2xl font-bold text-amber-700">
+                {formatCurrency(totalOutstanding)}
+              </p>
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* Delinquency Aging */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">
+              Delinquency Aging ({(overdueSchedules || []).length} Overdue Installments)
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid sm:grid-cols-3 gap-4">
+              <div className="rounded-lg border p-3 bg-amber-50/50">
+                <p className="text-xs text-gray-600">1–7 Days Overdue</p>
+                <p className="text-lg font-bold text-amber-700">
+                  {formatCurrency(aging.d1_7)}
+                </p>
+              </div>
+              <div className="rounded-lg border p-3 bg-orange-50/60">
+                <p className="text-xs text-gray-600">8–30 Days Overdue</p>
+                <p className="text-lg font-bold text-orange-700">
+                  {formatCurrency(aging.d8_30)}
+                </p>
+              </div>
+              <div className="rounded-lg border p-3 bg-red-50/60">
+                <p className="text-xs text-gray-600">31+ Days Overdue</p>
+                <p className="text-lg font-bold text-red-700">
+                  {formatCurrency(aging.d31_plus)}
+                </p>
+              </div>
+            </div>
+
+            {overdueSchedules && overdueSchedules.length > 0 && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b text-left text-gray-500">
+                      <th className="py-2 pr-4 font-medium">Client</th>
+                      <th className="py-2 pr-4 font-medium">Week</th>
+                      <th className="py-2 pr-4 font-medium">Due Date</th>
+                      <th className="py-2 pr-4 font-medium">Arrears</th>
+                      <th className="py-2 font-medium">Loan</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {overdueSchedules.slice(0, 20).map((s) => {
+                      const loan = s.loans as unknown as {
+                        id: string;
+                        clients: { id: string; full_name: string } | null;
+                      } | null;
+                      return (
+                        <tr key={s.id}>
+                          <td className="py-2.5 pr-4 font-medium">
+                            {loan?.clients ? (
+                              <Link
+                                href={`/dashboard/clients/${loan.clients.id}`}
+                                className="text-teal-800 hover:underline"
+                              >
+                                {loan.clients.full_name}
+                              </Link>
+                            ) : (
+                              "Client"
+                            )}
+                          </td>
+                          <td className="py-2.5 pr-4">Week {s.week_number}</td>
+                          <td className="py-2.5 pr-4 text-red-600">{s.due_date}</td>
+                          <td className="py-2.5 pr-4 font-semibold text-red-700">
+                            {formatCurrency(
+                              Number(s.expected_amount) - Number(s.paid_amount)
+                            )}
+                          </td>
+                          <td className="py-2.5">
+                            {loan && (
+                              <Link
+                                href={`/dashboard/loans/${loan.id}`}
+                                className="text-xs text-teal-700 hover:underline"
+                              >
+                                Open Loan
+                              </Link>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Transaction Ledger */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">
+              Transaction Ledger ({(transactions || []).length})
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            {!transactions || transactions.length === 0 ? (
+              <p className="text-sm text-gray-500 py-4">No transactions recorded yet.</p>
+            ) : (
+              <div className="divide-y text-sm">
+                {transactions.slice(0, 40).map((t) => {
+                  const c = t.clients as unknown as {
+                    id: string;
+                    full_name: string;
+                  } | null;
+                  return (
+                    <div
+                      key={t.id}
+                      className="py-3 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div>
+                        <span className="font-medium capitalize">
+                          {t.type.replace(/_/g, " ")}
+                        </span>
+                        {c && (
+                          <Link
+                            href={`/dashboard/clients/${c.id}`}
+                            className="text-xs text-teal-800 hover:underline ml-2 font-medium"
+                          >
+                            {c.full_name}
+                          </Link>
+                        )}
+                        <p className="text-xs text-gray-500">
+                          {t.notes || t.payment_method} •{" "}
+                          {new Date(t.created_at).toLocaleString()}
+                        </p>
+                      </div>
+                      <span className="font-semibold text-teal-700">
+                        {formatCurrency(Number(t.amount))}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
       </main>
-    </div>
+    </>
   );
 }

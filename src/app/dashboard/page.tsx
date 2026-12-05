@@ -1,334 +1,581 @@
 import Link from "next/link";
-import { getCurrentUser } from "@/lib/actions/auth";
+import { redirect } from "next/navigation";
+import {
+  Users,
+  Wallet,
+  CalendarClock,
+  AlertTriangle,
+  Plus,
+  Layers,
+  Calculator,
+  CheckCircle2,
+} from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
+import { getCurrentUser } from "@/lib/actions/auth";
 import { formatCurrency } from "@/lib/calculations/loan";
 import {
-  canManageClients,
+  canApproveLoans,
+  canCreateClient,
+  canCreateLoan,
+  canDisburseLoans,
   canRecordPayments,
   canViewReports,
   getRoleDefinition,
+  isAdminOrManager,
+  isStaff,
   normalizeRole,
 } from "@/lib/utils/roles";
 import { DashboardHeader } from "@/components/layout/DashboardHeader";
-import { LoanCalculator } from "@/components/loans/LoanCalculator";
-import { Button } from "@/components/ui/button";
-
-export const dynamic = "force-dynamic";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ReminderSmsButton } from "@/components/repayments/ReminderSmsButton";
 
 export default async function DashboardPage() {
   const current = await getCurrentUser();
-  const profile = current?.profile;
+  if (!current) redirect("/login");
+
+  const { user, profile } = current;
   const role = normalizeRole(profile?.role);
   const roleDef = getRoleDefinition(role);
+  const supabase = await createClient();
 
-  let stats: Array<{ label: string; value: string }> = [];
+  const today = new Date().toISOString().split("T")[0];
 
-  try {
-    const supabase = await createClient();
-    const weekAgoIso = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
-    const todayDate = new Date().toISOString().slice(0, 10);
+  // Client Portal view
+  if (role === "client") {
+    const { data: myClient } = await supabase
+      .from("clients")
+      .select("*")
+      .eq("user_id", user.id)
+      .maybeSingle();
 
-    if (role === "client") {
-      const userEmail = profile?.email || current?.user?.email || "";
-      const { data: matchedClients } = await supabase
-        .from("clients")
-        .select("id")
-        .or(
-          [
-            userEmail ? `email.eq.${userEmail}` : null,
-            current?.user?.id ? `created_by.eq.${current.user.id}` : null,
-          ]
-            .filter(Boolean)
-            .join(",")
-        );
+    const { data: myLoans } = myClient
+      ? await supabase
+          .from("loans")
+          .select("*")
+          .eq("client_id", myClient.id)
+          .order("created_at", { ascending: false })
+      : { data: [] };
 
-      const clientIds = (matchedClients || []).map((c) => c.id);
-      let myLoans: any[] = [];
-      let myAppsCount = 0;
-
-      if (clientIds.length > 0) {
-        const [{ data: loansData }, { count: appsCount }] = await Promise.all([
-          supabase
-            .from("loans")
-            .select("status, outstanding_balance, weekly_installment, deposit_amount")
-            .in("client_id", clientIds),
-          supabase
-            .from("loan_applications")
-            .select("id", { count: "exact", head: true })
-            .in("client_id", clientIds),
-        ]);
-        myLoans = loansData || [];
-        myAppsCount = appsCount ?? 0;
-      }
-
-      const activeMyLoans = myLoans.filter((l) => l.status === "active");
-      const myOutstanding = activeMyLoans.reduce(
-        (s, l) => s + Number(l.outstanding_balance || 0),
-        0
-      );
-      const myWeekly = activeMyLoans.reduce(
-        (s, l) => s + Number(l.weekly_installment || 0),
-        0
-      );
-      const myDeposit = activeMyLoans.reduce(
-        (s, l) => s + Number(l.deposit_amount || 0),
-        0
-      );
-
-      stats = [
-        { label: "My Active Loans", value: String(activeMyLoans.length) },
-        { label: "My Outstanding Balance", value: formatCurrency(myOutstanding) },
-        { label: "Weekly Installment", value: formatCurrency(myWeekly) },
-        {
-          label: "Deposit Held (10%)",
-          value: myDeposit > 0 ? formatCurrency(myDeposit) : `${myAppsCount} app(s)`,
-        },
-      ];
-    } else if (role === "guarantor") {
-      const phone = profile?.phone || "";
-      let guaranteedApps: any[] = [];
-      if (phone) {
-        const { data } = await supabase
+    const { data: myApps } = myClient
+      ? await supabase
           .from("loan_applications")
-          .select("id, status, principal")
-          .eq("guarantor_phone", phone);
-        guaranteedApps = data || [];
-      }
-      const totalGuaranteed = guaranteedApps.reduce(
-        (s, a) => s + Number(a.principal || 0),
-        0
-      );
-      stats = [
-        { label: "Guaranteed Applications", value: String(guaranteedApps.length) },
-        { label: "Total Guaranteed Principal", value: formatCurrency(totalGuaranteed) },
-        {
-          label: "Approved / Disbursed",
-          value: String(
-            guaranteedApps.filter(
-              (a) => a.status === "approved" || a.status === "disbursed"
-            ).length
-          ),
-        },
-        {
-          label: "Pending Review",
-          value: String(
-            guaranteedApps.filter((a) => a.status === "submitted").length
-          ),
-        },
-      ];
-    } else if (role === "collector") {
-      const [{ data: activeLoans }, { data: recentTxns }, { count: overdueSched }, { count: pendingSched }] =
-        await Promise.all([
-          supabase.from("loans").select("id").eq("status", "active"),
-          supabase
-            .from("transactions")
-            .select("amount")
-            .eq("type", "repayment")
-            .gte("created_at", weekAgoIso),
-          supabase
-            .from("repayment_schedules")
-            .select("id", { count: "exact", head: true })
-            .neq("status", "paid")
-            .lt("due_date", todayDate),
-          supabase
-            .from("repayment_schedules")
-            .select("id", { count: "exact", head: true })
-            .neq("status", "paid"),
-        ]);
+          .select("*")
+          .eq("client_id", myClient.id)
+          .order("created_at", { ascending: false })
+      : { data: [] };
 
-      const collected = (recentTxns || []).reduce(
-        (s, t) => s + Number(t.amount || 0),
-        0
-      );
+    const { data: mySchedules } = myLoans?.length
+      ? await supabase
+          .from("repayment_schedules")
+          .select("*")
+          .in(
+            "loan_id",
+            myLoans.map((l) => l.id)
+          )
+          .neq("status", "paid")
+          .order("due_date", { ascending: true })
+          .limit(6)
+      : { data: [] };
 
-      stats = [
-        { label: "Active Loans to Collect", value: String(activeLoans?.length ?? 0) },
-        { label: "Collected This Week", value: formatCurrency(collected) },
-        { label: "Overdue Installments", value: String(overdueSched ?? 0) },
-        { label: "Remaining Installments", value: String(pendingSched ?? 0) },
-      ];
-    } else if (role === "loan_officer") {
-      const [{ count: pendingKyc }, { count: pendingApps }, { data: activeLoans }] =
-        await Promise.all([
-          supabase
-            .from("clients")
-            .select("id", { count: "exact", head: true })
-            .in("kyc_status", ["pending", "under_review"]),
-          supabase
-            .from("loan_applications")
-            .select("id", { count: "exact", head: true })
-            .in("status", ["submitted", "under_review", "approved"]),
-          supabase
-            .from("loans")
-            .select("id, outstanding_balance")
-            .eq("status", "active"),
-        ]);
+    const activeLoan = myLoans?.find((l) => l.status === "active");
 
-      const outstanding = (activeLoans || []).reduce(
-        (s, l) => s + Number(l.outstanding_balance || 0),
-        0
-      );
+    return (
+      <>
+        <DashboardHeader
+          userName={myClient?.full_name || profile?.full_name || user.email}
+          userRole={role}
+          active="dashboard"
+        />
 
-      stats = [
-        { label: "Pending KYC Reviews", value: String(pendingKyc ?? 0) },
-        { label: "Open Applications", value: String(pendingApps ?? 0) },
-        { label: "Active Loans", value: String(activeLoans?.length ?? 0) },
-        { label: "Outstanding Portfolio", value: formatCurrency(outstanding) },
-      ];
-    } else {
-      // super_admin
-      const [{ data: activeLoans }, { data: recentTxns }, { count: overdueSchedCount }] =
-        await Promise.all([
-          supabase
-            .from("loans")
-            .select("id, outstanding_balance")
-            .eq("status", "active"),
-          supabase
-            .from("transactions")
-            .select("amount")
-            .eq("type", "repayment")
-            .gte("created_at", weekAgoIso),
-          supabase
-            .from("repayment_schedules")
-            .select("id", { count: "exact", head: true })
-            .neq("status", "paid")
-            .lt("due_date", todayDate),
-        ]);
+        <main className="max-w-5xl mx-auto px-4 py-6 sm:py-8 space-y-6">
+          <div className="rounded-xl bg-gradient-to-r from-teal-700 to-teal-800 text-white p-5 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <p className="text-xs uppercase tracking-wider text-teal-100 font-semibold">
+                {roleDef.label}
+              </p>
+              <h1 className="text-xl sm:text-2xl font-bold mt-1">
+                Welcome, {myClient?.full_name || profile?.full_name || "Client"}
+              </h1>
+              <p className="text-sm text-teal-100 mt-1">{roleDef.summary}</p>
+            </div>
+            <Link
+              href="/dashboard/loans"
+              className="px-4 py-2 rounded-lg bg-white text-teal-800 text-sm font-semibold hover:bg-teal-50 shrink-0 text-center"
+            >
+              View My Loans &amp; Agreements
+            </Link>
+          </div>
 
-      const outstandingTotal = (activeLoans || []).reduce(
-        (sum, l) => sum + Number(l.outstanding_balance || 0),
-        0
-      );
-      const collectedThisWeek = (recentTxns || []).reduce(
-        (sum, t) => sum + Number(t.amount || 0),
-        0
-      );
+          <div className="grid sm:grid-cols-3 gap-4">
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm font-medium text-gray-500">
+                  Outstanding Balance
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <p className="text-2xl font-bold text-teal-700">
+                  {activeLoan
+                    ? formatCurrency(Number(activeLoan.outstanding_balance))
+                    : formatCurrency(0)}
+                </p>
+                <p className="text-xs text-gray-500 mt-1">
+                  {activeLoan ? "Active loan balance" : "No active loan"}
+                </p>
+              </CardContent>
+            </Card>
 
-      stats = [
-        { label: "Active Loans", value: String(activeLoans?.length ?? 0) },
-        { label: "Outstanding Portfolio", value: formatCurrency(outstandingTotal) },
-        { label: "Collected This Week", value: formatCurrency(collectedThisWeek) },
-        { label: "Overdue Installments", value: String(overdueSchedCount ?? 0) },
-      ];
-    }
-  } catch {
-    stats = [
-      { label: "Active Loans", value: "0" },
-      { label: "Outstanding", value: formatCurrency(0) },
-      { label: "Collected", value: formatCurrency(0) },
-      { label: "Alerts", value: "0" },
-    ];
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm font-medium text-gray-500">
+                  Held 10% Deposit
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <p className="text-2xl font-bold text-amber-700">
+                  {activeLoan
+                    ? formatCurrency(Number(activeLoan.deposit_amount))
+                    : formatCurrency(0)}
+                </p>
+                <p className="text-xs text-gray-500 mt-1">
+                  Usable after 4 weekly payments or refundable on closure
+                </p>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm font-medium text-gray-500">
+                  KYC &amp; Applications
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <p className="text-2xl font-bold text-gray-900 capitalize">
+                  {myClient?.kyc_status || "Pending"}
+                </p>
+                <p className="text-xs text-gray-500 mt-1">
+                  {(myApps || []).length} application(s) on file
+                </p>
+              </CardContent>
+            </Card>
+          </div>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Upcoming Weekly Installments</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {!mySchedules || mySchedules.length === 0 ? (
+                <p className="text-sm text-gray-500 py-4">
+                  No upcoming repayments due.
+                </p>
+              ) : (
+                <div className="divide-y">
+                  {mySchedules.map((s) => (
+                    <div
+                      key={s.id}
+                      className="py-3 flex flex-wrap items-center justify-between gap-2 text-sm"
+                    >
+                      <div>
+                        <p className="font-medium">
+                          Week {s.week_number} • Due {s.due_date}
+                        </p>
+                        <p className="text-xs text-gray-500 capitalize">
+                          Status: {s.status}
+                        </p>
+                      </div>
+                      <p className="font-semibold text-teal-700">
+                        {formatCurrency(
+                          Number(s.expected_amount) - Number(s.paid_amount)
+                        )}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </main>
+      </>
+    );
   }
 
+  // Staff Dashboard (scoped automatically by RLS!)
+  const [
+    { count: clientCount },
+    { data: activeLoans },
+    { data: pendingApps },
+    { data: approvedApps },
+    { data: overdueSchedules },
+    { data: dueTodaySchedules },
+  ] = await Promise.all([
+    supabase.from("clients").select("*", { count: "exact", head: true }),
+    supabase
+      .from("loans")
+      .select("id, principal, outstanding_balance, deposit_amount, interest_amount")
+      .eq("status", "active"),
+    supabase
+      .from("loan_applications")
+      .select("id, principal, status, created_at, clients(id, full_name)")
+      .in("status", ["draft", "submitted", "under_review"])
+      .order("created_at", { ascending: false })
+      .limit(6),
+    supabase
+      .from("loan_applications")
+      .select("id, principal, status, created_at, clients(id, full_name)")
+      .eq("status", "approved")
+      .order("created_at", { ascending: false })
+      .limit(6),
+    supabase
+      .from("repayment_schedules")
+      .select("id, week_number, due_date, expected_amount, paid_amount, loans(id, clients(id, full_name, phone))")
+      .lt("due_date", today)
+      .neq("status", "paid")
+      .order("due_date", { ascending: true })
+      .limit(6),
+    supabase
+      .from("repayment_schedules")
+      .select("id, week_number, due_date, expected_amount, paid_amount, loans(id, clients(id, full_name, phone))")
+      .eq("due_date", today)
+      .neq("status", "paid")
+      .limit(6),
+  ]);
+
+  const totalOutstanding = (activeLoans || []).reduce(
+    (sum, l) => sum + Number(l.outstanding_balance || 0),
+    0
+  );
+  const totalHeldDeposits = (activeLoans || []).reduce(
+    (sum, l) => sum + Number(l.deposit_amount || 0),
+    0
+  );
+
   return (
-    <div className="min-h-screen bg-gray-50">
+    <>
       <DashboardHeader
-        userName={profile?.full_name}
-        userRole={profile?.role}
+        userName={profile?.full_name || user.email}
+        userRole={role}
         active="dashboard"
       />
 
-      <main className="max-w-7xl mx-auto px-4 py-8">
-        <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+      <main className="max-w-7xl mx-auto px-4 py-6 sm:py-8 space-y-6">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-bold text-gray-900">
-              Welcome{profile?.full_name ? `, ${profile.full_name.split(" ")[0]}` : ""}
-            </h1>
-            <p className="text-gray-500 text-sm mt-1">{roleDef.summary}</p>
-          </div>
-          <span
-            className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold border ${roleDef.badgeClass}`}
-          >
-            Role: {roleDef.label}
-          </span>
-        </div>
-
-        {/* Role & Responsibilities Card */}
-        <div className="bg-white rounded-xl border p-5 mb-6">
-          <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">
-            Your Role Responsibilities
-          </p>
-          <ul className="grid sm:grid-cols-2 gap-1.5 text-sm text-gray-700">
-            {roleDef.responsibilities.map((item) => (
-              <li key={item} className="flex items-start gap-2">
-                <span className="text-teal-600 font-bold">•</span>
-                <span>{item}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
-          {stats.map((stat) => (
-            <div key={stat.label} className="bg-white rounded-xl border p-4">
-              <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">
-                {stat.label}
-              </p>
-              <p className="text-2xl font-bold text-gray-900 mt-1">{stat.value}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-2xl font-bold text-gray-900">
+                {roleDef.label} Dashboard
+              </h1>
+              <span
+                className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${roleDef.badgeClass}`}
+              >
+                {isAdminOrManager(role) ? "All Branch Clients" : "Assigned Clients Only"}
+              </span>
             </div>
-          ))}
-        </div>
+            <p className="text-sm text-gray-500 mt-1">{roleDef.summary}</p>
+          </div>
 
-        <div className="grid md:grid-cols-2 gap-6">
-          <LoanCalculator />
-
-          <div className="bg-white rounded-xl border p-6">
-            <h3 className="text-lg font-semibold text-gray-900 mb-3">
-              Quick Actions
-            </h3>
-            <div className="space-y-2">
-              {canManageClients(role) && (
-                <>
-                  <Link href="/dashboard/clients/new" className="block">
-                    <Button variant="outline" className="w-full justify-start">
-                      + Register New Client / KYC
-                    </Button>
-                  </Link>
-                  <Link href="/dashboard/loans/new" className="block">
-                    <Button variant="outline" className="w-full justify-start">
-                      + New Loan Application
-                    </Button>
-                  </Link>
-                </>
-              )}
-
-              {canRecordPayments(role) && (
-                <Link href="/dashboard/repayments" className="block">
-                  <Button variant="outline" className="w-full justify-start">
-                    Record Weekly Payment
-                  </Button>
-                </Link>
-              )}
-
-              <Link href="/dashboard/loans" className="block">
-                <Button variant="outline" className="w-full justify-start">
-                  {role === "client"
-                    ? "View My Loans & Schedule"
-                    : role === "guarantor"
-                    ? "View Guaranteed Loans"
-                    : "View All Loans & Schedules"}
-                </Button>
+          <div className="flex flex-wrap gap-2">
+            {canCreateClient(role) && (
+              <Link
+                href="/dashboard/clients/new"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-gray-300 bg-white text-sm font-medium text-gray-700 hover:bg-gray-50"
+              >
+                <Plus className="w-4 h-4" />
+                Register Client
               </Link>
-
-              {role === "client" && (
-                <Link href="/dashboard/repayments" className="block">
-                  <Button variant="outline" className="w-full justify-start">
-                    View My Payment History
-                  </Button>
-                </Link>
-              )}
-
-              {canViewReports(role) && (
-                <Link href="/dashboard/reports" className="block">
-                  <Button variant="outline" className="w-full justify-start">
-                    View Portfolio Reports
-                  </Button>
-                </Link>
-              )}
-            </div>
+            )}
+            {canCreateLoan(role) && (
+              <Link
+                href="/dashboard/loans/new"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-700 text-sm font-medium text-white hover:bg-teal-800"
+              >
+                <Plus className="w-4 h-4" />
+                New Loan
+              </Link>
+            )}
+            {isStaff(role) && (
+              <Link
+                href="/dashboard/groups/new"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-teal-200 bg-teal-50 text-sm font-medium text-teal-800 hover:bg-teal-100"
+              >
+                <Layers className="w-4 h-4" />
+                New Group
+              </Link>
+            )}
+            {canRecordPayments(role) && (
+              <Link
+                href="/dashboard/repayments"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-600 text-sm font-medium text-white hover:bg-amber-700"
+              >
+                <CalendarClock className="w-4 h-4" />
+                Record Payment
+              </Link>
+            )}
           </div>
         </div>
+
+        {/* KPI Grid */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <CardTitle className="text-xs sm:text-sm font-medium text-gray-500">
+                {isAdminOrManager(role) ? "Total Clients" : "My Assigned Clients"}
+              </CardTitle>
+              <Users className="w-4 h-4 text-teal-700" />
+            </CardHeader>
+            <CardContent>
+              <p className="text-xl sm:text-2xl font-bold">{clientCount ?? 0}</p>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <CardTitle className="text-xs sm:text-sm font-medium text-gray-500">
+                Active Loans
+              </CardTitle>
+              <Wallet className="w-4 h-4 text-teal-700" />
+            </CardHeader>
+            <CardContent>
+              <p className="text-xl sm:text-2xl font-bold">
+                {(activeLoans || []).length}
+              </p>
+              <p className="text-xs text-gray-500 mt-1">
+                {formatCurrency(totalOutstanding)} bal.
+              </p>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <CardTitle className="text-xs sm:text-sm font-medium text-gray-500">
+                Held 10% Deposits
+              </CardTitle>
+              <CheckCircle2 className="w-4 h-4 text-amber-600" />
+            </CardHeader>
+            <CardContent>
+              <p className="text-xl sm:text-2xl font-bold text-amber-700">
+                {formatCurrency(totalHeldDeposits)}
+              </p>
+              <p className="text-xs text-gray-500 mt-1">Collateral security</p>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <CardTitle className="text-xs sm:text-sm font-medium text-gray-500">
+                Overdue / Due Today
+              </CardTitle>
+              <AlertTriangle className="w-4 h-4 text-red-600" />
+            </CardHeader>
+            <CardContent>
+              <p className="text-xl sm:text-2xl font-bold text-red-600">
+                {(overdueSchedules || []).length} / {(dueTodaySchedules || []).length}
+              </p>
+              <p className="text-xs text-gray-500 mt-1">Weekly installments</p>
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* Pending Acceptance / Approval & Disbursement Queues */}
+        <div className="grid lg:grid-cols-2 gap-6">
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between">
+              <CardTitle className="text-base">
+                Pending Acceptance &amp; Approval ({(pendingApps || []).length})
+              </CardTitle>
+              <Link
+                href="/dashboard/loans"
+                className="text-xs font-medium text-teal-700 hover:underline"
+              >
+                View all
+              </Link>
+            </CardHeader>
+            <CardContent>
+              {!pendingApps || pendingApps.length === 0 ? (
+                <p className="text-sm text-gray-500 py-4">
+                  No applications waiting for acceptance or approval.
+                </p>
+              ) : (
+                <div className="divide-y">
+                  {pendingApps.map((app) => {
+                    const c = app.clients as unknown as {
+                      id: string;
+                      full_name: string;
+                    } | null;
+                    return (
+                      <div
+                        key={app.id}
+                        className="py-3 flex flex-wrap items-center justify-between gap-2 text-sm"
+                      >
+                        <div>
+                          {c ? (
+                            <Link
+                              href={`/dashboard/clients/${c.id}`}
+                              className="font-medium text-teal-800 hover:underline"
+                            >
+                              {c.full_name}
+                            </Link>
+                          ) : (
+                            <span className="font-medium">Client</span>
+                          )}
+                          <p className="text-xs text-gray-500 capitalize">
+                            {formatCurrency(Number(app.principal))} •{" "}
+                            {app.status.replace("_", " ")}
+                          </p>
+                        </div>
+                        <Link
+                          href={`/dashboard/loans/${app.id}`}
+                          className="px-3 py-1.5 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 text-xs font-semibold hover:bg-teal-100"
+                        >
+                          {canApproveLoans(role) ? "Accept / Approve" : "Open"}
+                        </Link>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between">
+              <CardTitle className="text-base">
+                Ready for Disbursement ({(approvedApps || []).length})
+              </CardTitle>
+              {canViewReports(role) && (
+                <Link
+                  href="/dashboard/accounting"
+                  className="text-xs font-medium text-teal-700 hover:underline inline-flex items-center gap-1"
+                >
+                  <Calculator className="w-3.5 h-3.5" />
+                  Accounting
+                </Link>
+              )}
+            </CardHeader>
+            <CardContent>
+              {!approvedApps || approvedApps.length === 0 ? (
+                <p className="text-sm text-gray-500 py-4">
+                  No approved applications awaiting disbursement.
+                </p>
+              ) : (
+                <div className="divide-y">
+                  {approvedApps.map((app) => {
+                    const c = app.clients as unknown as {
+                      id: string;
+                      full_name: string;
+                    } | null;
+                    return (
+                      <div
+                        key={app.id}
+                        className="py-3 flex flex-wrap items-center justify-between gap-2 text-sm"
+                      >
+                        <div>
+                          {c ? (
+                            <Link
+                              href={`/dashboard/clients/${c.id}`}
+                              className="font-medium text-teal-800 hover:underline"
+                            >
+                              {c.full_name}
+                            </Link>
+                          ) : (
+                            <span className="font-medium">Client</span>
+                          )}
+                          <p className="text-xs text-gray-500">
+                            Principal: {formatCurrency(Number(app.principal))}
+                          </p>
+                        </div>
+                        <Link
+                          href={`/dashboard/loans/${app.id}`}
+                          className="px-3 py-1.5 rounded-lg bg-teal-700 text-white text-xs font-semibold hover:bg-teal-800"
+                        >
+                          {canDisburseLoans(role) ? "Collect Fees & Disburse" : "View"}
+                        </Link>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* Overdue / Due Today Collections Queue */}
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between">
+            <CardTitle className="text-base">
+              Overdue &amp; Due Today Collections Queue
+            </CardTitle>
+            <Link
+              href="/dashboard/repayments"
+              className="text-xs font-medium text-teal-700 hover:underline"
+            >
+              Open Repayments Desk
+            </Link>
+          </CardHeader>
+          <CardContent>
+            {[...(overdueSchedules || []), ...(dueTodaySchedules || [])].length === 0 ? (
+              <p className="text-sm text-gray-500 py-4">
+                No overdue or due-today installments right now.
+              </p>
+            ) : (
+              <div className="divide-y">
+                {[...(overdueSchedules || []), ...(dueTodaySchedules || [])].map((s) => {
+                  const loan = s.loans as unknown as {
+                    id: string;
+                    clients: { id: string; full_name: string; phone: string } | null;
+                  } | null;
+                  const isOverdue = s.due_date < today;
+                  const remaining =
+                    Number(s.expected_amount) - Number(s.paid_amount);
+
+                  return (
+                    <div
+                      key={s.id}
+                      className="py-3 flex flex-wrap items-center justify-between gap-3 text-sm"
+                    >
+                      <div>
+                        {loan?.clients ? (
+                          <Link
+                            href={`/dashboard/clients/${loan.clients.id}`}
+                            className="font-medium text-teal-800 hover:underline"
+                          >
+                            {loan.clients.full_name}
+                          </Link>
+                        ) : (
+                          <span className="font-medium">Client</span>
+                        )}
+                        <p className="text-xs text-gray-500">
+                          Week {s.week_number} • Due {s.due_date} •{" "}
+                          <span className={isOverdue ? "text-red-600 font-semibold" : "text-amber-700 font-semibold"}>
+                            {isOverdue ? "OVERDUE" : "DUE TODAY"}
+                          </span>{" "}
+                          • {formatCurrency(remaining)}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {canRecordPayments(role) && (
+                          <ReminderSmsButton
+                            scheduleId={s.id}
+                            isOverdue={isOverdue}
+                          />
+                        )}
+                        {loan && (
+                          <Link
+                            href={`/dashboard/loans/${loan.id}`}
+                            className="px-2.5 py-1.5 rounded-lg border text-xs font-medium hover:bg-gray-50"
+                          >
+                            Loan
+                          </Link>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
       </main>
-    </div>
+    </>
   );
 }

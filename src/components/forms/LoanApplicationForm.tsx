@@ -12,18 +12,25 @@ import { Label } from "@/components/ui/label";
 
 interface Props {
   clients: ClientRecord[];
+  excludedCount?: number;
 }
 
-export function LoanApplicationForm({ clients }: Props) {
+export function LoanApplicationForm({ clients, excludedCount = 0 }: Props) {
   const router = useRouter();
   const [principalInput, setPrincipalInput] = useState("2000");
+  const [formFeeInput, setFormFeeInput] = useState("0");
+  const [guarantorId, setGuarantorId] = useState("");
+  const [guarantorPhone, setGuarantorPhone] = useState("");
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     text: string;
   } | null>(null);
 
-  const calc = calculateLoan({ principal: Number(principalInput) || 0 });
+  const calc = calculateLoan({
+    principal: Number(principalInput) || 0,
+    formFee: Number(formFeeInput) || 0,
+  });
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -45,12 +52,18 @@ export function LoanApplicationForm({ clients }: Props) {
     <div className="grid lg:grid-cols-3 gap-6">
       <Card className="lg:col-span-2">
         <CardHeader>
-          <CardTitle className="text-lg">Application & Guarantor</CardTitle>
+          <CardTitle className="text-lg">Application &amp; Guarantor</CardTitle>
+          {excludedCount > 0 && (
+            <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 mt-2">
+              {excludedCount} client(s) are hidden because they already have an active/pending
+              loan or are currently guaranteeing an unpaid loan.
+            </p>
+          )}
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-1.5">
-              <Label htmlFor="client_id">Client *</Label>
+              <Label htmlFor="client_id">Eligible Client *</Label>
               <select
                 id="client_id"
                 name="client_id"
@@ -59,7 +72,9 @@ export function LoanApplicationForm({ clients }: Props) {
                 className="flex h-10 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
               >
                 <option value="" disabled>
-                  Select a registered client...
+                  {clients.length === 0
+                    ? "No eligible clients available"
+                    : "Select an eligible client..."}
                 </option>
                 {clients.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -69,7 +84,7 @@ export function LoanApplicationForm({ clients }: Props) {
               </select>
             </div>
 
-            <div className="grid sm:grid-cols-2 gap-4">
+            <div className="grid sm:grid-cols-3 gap-4">
               <div className="space-y-1.5">
                 <Label htmlFor="principal">Requested Principal (GHS) *</Label>
                 <Input
@@ -85,21 +100,47 @@ export function LoanApplicationForm({ clients }: Props) {
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="purpose">Loan Purpose *</Label>
+                <Label htmlFor="form_fee">Form Fee (GHS)</Label>
                 <Input
-                  id="purpose"
-                  name="purpose"
-                  placeholder="e.g. Inventory restock"
-                  required
+                  id="form_fee"
+                  name="form_fee"
+                  type="number"
+                  min={0}
+                  step="1"
+                  value={formFeeInput}
+                  onChange={(e) => setFormFeeInput(e.target.value)}
                 />
               </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="initial_status">Submission Mode</Label>
+                <select
+                  id="initial_status"
+                  name="initial_status"
+                  defaultValue="submitted"
+                  className="flex h-10 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm"
+                >
+                  <option value="submitted">Submit for Approval</option>
+                  <option value="draft">Save as Not Submitted (Draft)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="purpose">Loan Purpose *</Label>
+              <Input
+                id="purpose"
+                name="purpose"
+                placeholder="e.g. Inventory restock, trading expansion"
+                required
+              />
             </div>
 
             <div className="border-t pt-4">
               <p className="text-sm font-medium text-gray-800 mb-3">
-                Guarantor Details
+                Guarantor Details (Guarantor cannot take a loan while this loan is unpaid)
               </p>
-              <div className="grid sm:grid-cols-3 gap-4">
+              <div className="grid sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <Label htmlFor="guarantor_name">Guarantor Name *</Label>
                   <Input
@@ -115,8 +156,28 @@ export function LoanApplicationForm({ clients }: Props) {
                     id="guarantor_phone"
                     name="guarantor_phone"
                     type="tel"
+                    inputMode="numeric"
+                    value={guarantorPhone}
+                    onChange={(e) =>
+                      setGuarantorPhone(e.target.value.replace(/[^0-9+]/g, ""))
+                    }
                     placeholder="024XXXXXXX"
                     required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="guarantor_national_id">
+                    Guarantor Ghana Card (Numbers only, optional)
+                  </Label>
+                  <Input
+                    id="guarantor_national_id"
+                    name="guarantor_national_id"
+                    inputMode="numeric"
+                    value={guarantorId}
+                    onChange={(e) =>
+                      setGuarantorId(e.target.value.replace(/[^0-9]/g, ""))
+                    }
+                    placeholder="Digits only"
                   />
                 </div>
                 <div className="space-y-1.5">
@@ -143,8 +204,12 @@ export function LoanApplicationForm({ clients }: Props) {
               </div>
             )}
 
-            <Button type="submit" disabled={loading || clients.length === 0}>
-              {loading ? "Submitting..." : "Submit Loan Application"}
+            <Button
+              type="submit"
+              disabled={loading || clients.length === 0}
+              className="w-full sm:w-auto min-h-[44px]"
+            >
+              {loading ? "Saving..." : "Create Loan Application"}
             </Button>
           </form>
         </CardContent>
@@ -152,7 +217,7 @@ export function LoanApplicationForm({ clients }: Props) {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Live Loan Summary</CardTitle>
+          <CardTitle className="text-base">Live Loan &amp; Fee Summary</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
           <div className="flex justify-between">
@@ -160,11 +225,23 @@ export function LoanApplicationForm({ clients }: Props) {
             <span className="font-semibold">{formatCurrency(calc.principal)}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-gray-500">Deposit (10%)</span>
+            <span className="text-gray-500">Collateral Deposit (10%)</span>
             <span className="font-medium text-amber-700">
               {formatCurrency(calc.depositAmount)}
             </span>
           </div>
+          <div className="flex justify-between">
+            <span className="text-gray-500">Processing Fee (3%)</span>
+            <span className="font-medium text-indigo-700">
+              {formatCurrency(calc.processingFee)}
+            </span>
+          </div>
+          {calc.formFee > 0 && (
+            <div className="flex justify-between">
+              <span className="text-gray-500">Form Fee</span>
+              <span className="font-medium">{formatCurrency(calc.formFee)}</span>
+            </div>
+          )}
           <div className="flex justify-between">
             <span className="text-gray-500">Flat Interest (20%)</span>
             <span className="font-medium">{formatCurrency(calc.interestAmount)}</span>
@@ -180,7 +257,7 @@ export function LoanApplicationForm({ clients }: Props) {
             </span>
           </div>
           <p className="text-xs text-gray-400 pt-1">
-            Final figures are re-verified on the server upon submission.
+            All fees and weekly installments are re-verified on the server.
           </p>
         </CardContent>
       </Card>

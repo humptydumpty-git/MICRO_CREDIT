@@ -1,131 +1,276 @@
-import { getCurrentUser } from "@/lib/actions/auth";
+import Link from "next/link";
+import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { canRecordPayments, normalizeRole } from "@/lib/utils/roles";
-import { DashboardHeader } from "@/components/layout/DashboardHeader";
-import { PaymentForm } from "@/components/forms/PaymentForm";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { getCurrentUser } from "@/lib/actions/auth";
 import { formatCurrency } from "@/lib/calculations/loan";
+import { canRecordPayments, isStaff, normalizeRole } from "@/lib/utils/roles";
+import { PaymentForm } from "@/components/forms/PaymentForm";
+import { ReminderSmsButton } from "@/components/repayments/ReminderSmsButton";
+import { DashboardHeader } from "@/components/layout/DashboardHeader";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
-export const dynamic = "force-dynamic";
-
-export default async function RepaymentsPage() {
+export default async function RepaymentsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ loan?: string }>;
+}) {
+  const { loan: selectedLoanId } = await searchParams;
   const current = await getCurrentUser();
-  const profile = current?.profile;
-  const role = normalizeRole(profile?.role);
-  const canRecord = canRecordPayments(role);
+  if (!current) redirect("/login");
 
-  let loanOptions: Array<{
-    id: string;
-    label: string;
-    weeklyAmount: number;
-    outstanding: number;
-  }> = [];
-  let recentPayments: Array<{
-    id: string;
-    clientName: string;
-    amount: number;
-    method: string;
-    reference: string | null;
-    date: string;
-  }> = [];
+  const role = normalizeRole(current.profile?.role);
+  const staff = isStaff(role);
+  const supabase = await createClient();
+  const today = new Date().toISOString().split("T")[0];
 
-  try {
-    const supabase = await createClient();
-    const [{ data: activeLoans }, { data: txns }] = await Promise.all([
+  if (role === "client") {
+    const { data: myClient } = await supabase
+      .from("clients")
+      .select("id")
+      .eq("user_id", current.user.id)
+      .maybeSingle();
+
+    const { data: myLoans } = myClient
+      ? await supabase.from("loans").select("id").eq("client_id", myClient.id)
+      : { data: [] };
+
+    const { data: myPayments } = myLoans?.length
+      ? await supabase
+          .from("repayments")
+          .select("*")
+          .in(
+            "loan_id",
+            myLoans.map((l) => l.id)
+          )
+          .order("paid_at", { ascending: false })
+      : { data: [] };
+
+    return (
+      <>
+        <DashboardHeader
+          userName={current.profile?.full_name || current.user.email}
+          userRole={role}
+          active="repayments"
+        />
+        <main className="max-w-4xl mx-auto px-4 py-6 sm:py-8 space-y-6">
+          <h1 className="text-2xl font-bold text-gray-900">My Repayments</h1>
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">
+                Payment History ({(myPayments || []).length})
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              {!myPayments || myPayments.length === 0 ? (
+                <p className="text-sm text-gray-500 py-4">
+                  No repayments recorded yet.
+                </p>
+              ) : (
+                <div className="divide-y text-sm">
+                  {myPayments.map((r) => (
+                    <div key={r.id} className="py-3 flex justify-between">
+                      <div>
+                        <p className="font-medium capitalize">
+                          {r.payment_method.replace("_", " ")}
+                        </p>
+                        <p className="text-xs text-gray-500">
+                          {new Date(r.paid_at).toLocaleString()}
+                        </p>
+                      </div>
+                      <span className="font-semibold text-teal-700">
+                        {formatCurrency(Number(r.amount))}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </main>
+      </>
+    );
+  }
+
+  if (!canRecordPayments(role)) redirect("/dashboard");
+
+  const [{ data: activeLoans }, { data: recentRepayments }, { data: dueQueue }] =
+    await Promise.all([
       supabase
         .from("loans")
-        .select("id, weekly_installment, outstanding_balance, clients(full_name)")
+        .select("id, principal, outstanding_balance, weekly_installment, clients(id, full_name)")
         .eq("status", "active")
         .order("created_at", { ascending: false }),
       supabase
-        .from("transactions")
-        .select("id, amount, payment_method, reference, created_at, clients(full_name, phone, email)")
-        .eq("type", "repayment")
-        .order("created_at", { ascending: false })
+        .from("repayments")
+        .select("*, loans(id, clients(id, full_name))")
+        .order("paid_at", { ascending: false })
         .limit(20),
+      supabase
+        .from("repayment_schedules")
+        .select(
+          "id, week_number, due_date, expected_amount, paid_amount, loans(id, clients(id, full_name, phone))"
+        )
+        .lte("due_date", today)
+        .neq("status", "paid")
+        .order("due_date", { ascending: true })
+        .limit(25),
     ]);
 
-    loanOptions = (activeLoans || []).map((l: any) => ({
+  const loanOptions = (activeLoans || []).map((l) => {
+    const c = l.clients as unknown as { full_name: string } | null;
+    return {
       id: l.id,
-      label: `${l.clients?.full_name || "Client"} — Bal: ${formatCurrency(
+      label: `${c?.full_name || "Client"} — Bal: ${formatCurrency(
         Number(l.outstanding_balance)
       )}`,
       weeklyAmount: Number(l.weekly_installment),
       outstanding: Number(l.outstanding_balance),
-    }));
+    };
+  });
 
-    const userEmail = (profile?.email || current?.user?.email || "").toLowerCase();
-    const userPhone = profile?.phone || "";
-    const filteredTxns =
-      role === "client"
-        ? (txns || []).filter(
-            (t: any) =>
-              (userEmail && t.clients?.email?.toLowerCase() === userEmail) ||
-              (userPhone && t.clients?.phone === userPhone)
-          )
-        : txns || [];
-
-    recentPayments = filteredTxns.map((t: any) => ({
-      id: t.id,
-      clientName: t.clients?.full_name || "Client",
-      amount: Number(t.amount),
-      method: (t.payment_method || "cash").replace("_", " "),
-      reference: t.reference,
-      date: new Date(t.created_at).toLocaleDateString(),
-    }));
-  } catch {
-    // Fallback empty lists
-  }
+  const selectedOption = loanOptions.find((l) => l.id === selectedLoanId);
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <DashboardHeader userName={profile?.full_name} userRole={profile?.role} active="repayments" />
+    <>
+      <DashboardHeader
+        userName={current.profile?.full_name || current.user.email}
+        userRole={role}
+        active="repayments"
+      />
 
-      <main className="max-w-7xl mx-auto px-4 py-8">
-        <h1 className="text-2xl font-bold text-gray-900 mb-2">
-          {canRecord ? "Repayments" : "My Payments"}
-        </h1>
-        <p className="text-gray-500 text-sm mb-8">
-          {canRecord
-            ? "Record weekly installments and view recent payments"
-            : "Your recorded loan installment payments"}
-        </p>
+      <main className="max-w-7xl mx-auto px-4 py-6 sm:py-8 space-y-6">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900">
+            Repayments &amp; Collections Queue
+          </h1>
+          <p className="text-sm text-gray-500">
+            Record weekly installments and send one-click SMS reminders for due/overdue
+            accounts.
+          </p>
+        </div>
 
-        <div className={canRecord ? "grid lg:grid-cols-3 gap-6" : ""}>
-          {canRecord && (
-            <div className="lg:col-span-1">
-              <PaymentForm loans={loanOptions} />
-            </div>
-          )}
+        <div className="grid lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-1">
+            <PaymentForm
+              loanId={selectedOption?.id}
+              weeklyAmount={selectedOption?.weeklyAmount}
+              outstanding={selectedOption?.outstanding}
+              loans={loanOptions}
+            />
+          </div>
 
-          <div className={canRecord ? "lg:col-span-2" : ""}>
+          <div className="lg:col-span-2 space-y-6">
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">Recent Payments</CardTitle>
+                <CardTitle className="text-base">
+                  Overdue &amp; Due Today Queue ({(dueQueue || []).length})
+                </CardTitle>
               </CardHeader>
               <CardContent>
-                {recentPayments.length === 0 ? (
+                {!dueQueue || dueQueue.length === 0 ? (
+                  <p className="text-sm text-gray-500 py-4">
+                    All due schedules are up to date.
+                  </p>
+                ) : (
+                  <div className="divide-y">
+                    {dueQueue.map((s) => {
+                      const loan = s.loans as unknown as {
+                        id: string;
+                        clients: { id: string; full_name: string; phone: string } | null;
+                      } | null;
+                      const isOverdue = s.due_date < today;
+                      const due =
+                        Number(s.expected_amount) - Number(s.paid_amount);
+
+                      return (
+                        <div
+                          key={s.id}
+                          className="py-3 flex flex-wrap items-center justify-between gap-2 text-sm"
+                        >
+                          <div>
+                            {staff && loan?.clients ? (
+                              <Link
+                                href={`/dashboard/clients/${loan.clients.id}`}
+                                className="font-semibold text-teal-800 hover:underline"
+                              >
+                                {loan.clients.full_name}
+                              </Link>
+                            ) : (
+                              <span className="font-semibold">
+                                {loan?.clients?.full_name || "Client"}
+                              </span>
+                            )}
+                            <p className="text-xs text-gray-500">
+                              Week {s.week_number} • Due {s.due_date} •{" "}
+                              <span
+                                className={
+                                  isOverdue
+                                    ? "text-red-600 font-semibold"
+                                    : "text-amber-700 font-semibold"
+                                }
+                              >
+                                {isOverdue ? "OVERDUE" : "DUE TODAY"}
+                              </span>{" "}
+                              • {formatCurrency(due)}
+                            </p>
+                          </div>
+                          <ReminderSmsButton
+                            scheduleId={s.id}
+                            isOverdue={isOverdue}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Recent Collections</CardTitle>
+              </CardHeader>
+              <CardContent>
+                {!recentRepayments || recentRepayments.length === 0 ? (
                   <p className="text-sm text-gray-500 py-4">
                     No repayments recorded yet.
                   </p>
                 ) : (
-                  <div className="space-y-3">
-                    {recentPayments.map((p) => (
-                      <div
-                        key={p.id}
-                        className="flex items-center justify-between py-3 border-b last:border-0"
-                      >
-                        <div>
-                          <p className="font-medium text-gray-900">{p.clientName}</p>
-                          <p className="text-xs text-gray-500 capitalize">
-                            {p.method} {p.reference ? `• ${p.reference}` : ""} • {p.date}
-                          </p>
+                  <div className="divide-y text-sm">
+                    {recentRepayments.map((r) => {
+                      const loan = r.loans as unknown as {
+                        id: string;
+                        clients: { id: string; full_name: string } | null;
+                      } | null;
+                      return (
+                        <div
+                          key={r.id}
+                          className="py-3 flex items-center justify-between gap-2"
+                        >
+                          <div>
+                            {staff && loan?.clients ? (
+                              <Link
+                                href={`/dashboard/clients/${loan.clients.id}`}
+                                className="font-medium text-teal-800 hover:underline"
+                              >
+                                {loan.clients.full_name}
+                              </Link>
+                            ) : (
+                              <span className="font-medium">
+                                {loan?.clients?.full_name || "Client"}
+                              </span>
+                            )}
+                            <p className="text-xs text-gray-500 capitalize">
+                              {r.payment_method.replace("_", " ")} •{" "}
+                              {new Date(r.paid_at).toLocaleString()}
+                            </p>
+                          </div>
+                          <span className="font-semibold text-teal-700">
+                            {formatCurrency(Number(r.amount))}
+                          </span>
                         </div>
-                        <p className="font-semibold text-teal-700">
-                          {formatCurrency(p.amount)}
-                        </p>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </CardContent>
@@ -133,6 +278,6 @@ export default async function RepaymentsPage() {
           </div>
         </div>
       </main>
-    </div>
+    </>
   );
 }
