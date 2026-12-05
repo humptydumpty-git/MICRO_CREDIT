@@ -45,6 +45,31 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(redirectUrl);
   }
 
+  if (user && pathname.startsWith("/dashboard")) {
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("is_active, must_change_password")
+      .eq("id", user.id)
+      .maybeSingle();
+
+    if (profile && profile.is_active === false) {
+      await supabase.auth.signOut();
+      const loginUrl = request.nextUrl.clone();
+      loginUrl.pathname = "/login";
+      return NextResponse.redirect(loginUrl);
+    }
+
+    if (
+      profile?.must_change_password === true &&
+      pathname !== "/dashboard/change-password"
+    ) {
+      const changeUrl = request.nextUrl.clone();
+      changeUrl.pathname = "/dashboard/change-password";
+      changeUrl.searchParams.set("forced", "1");
+      return NextResponse.redirect(changeUrl);
+    }
+  }
+
   if (user && (pathname === "/login" || pathname === "/signup")) {
     const redirectUrl = request.nextUrl.clone();
     redirectUrl.pathname = "/dashboard";

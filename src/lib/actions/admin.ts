@@ -102,7 +102,7 @@ export async function createStaffUser(formData: FormData): Promise<{
     revalidatePath("/dashboard/admin");
     return {
       success: true,
-      message: `Created ${parsed.data.role.replace("_", " ")} account for ${parsed.data.full_name}.`,
+      message: `Created ${parsed.data.role.replace("_", " ")} account for ${parsed.data.full_name}. They will be required to change their password on first login.`,
     };
   } catch (err) {
     return {
@@ -201,6 +201,168 @@ export async function updateUserRole(
     return {
       success: false,
       message: err instanceof Error ? err.message : "Failed to update role",
+    };
+  }
+}
+
+export async function resetStaffPassword(
+  userId: string,
+  tempPassword: string
+): Promise<{ success: boolean; message: string }> {
+  if (!tempPassword || tempPassword.length < 6) {
+    return {
+      success: false,
+      message: "Temporary password must be at least 6 characters.",
+    };
+  }
+
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return { success: false, message: "Authentication required." };
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
+      .single();
+
+    if (!canManageUsers(profile?.role)) {
+      return {
+        success: false,
+        message: "Only Admin or Super Admin can reset passwords.",
+      };
+    }
+
+    const { error } = await supabase.rpc("mc_reset_staff_password", {
+      p_user_id: userId,
+      p_temp_password: tempPassword,
+    });
+
+    if (error) return { success: false, message: error.message };
+
+    await supabase.from("audit_logs").insert({
+      user_id: user.id,
+      action: "staff_password_reset_forced",
+      entity_type: "profile",
+      entity_id: userId,
+    });
+
+    revalidatePath("/dashboard/admin");
+    return {
+      success: true,
+      message:
+        "Temporary password set. User will be forced to set a new password on next login.",
+    };
+  } catch (err) {
+    return {
+      success: false,
+      message: err instanceof Error ? err.message : "Failed to reset password",
+    };
+  }
+}
+
+export async function toggleUserSuspension(
+  userId: string,
+  suspend: boolean,
+  reason?: string
+): Promise<{ success: boolean; message: string }> {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return { success: false, message: "Authentication required." };
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
+      .single();
+
+    if (!canManageUsers(profile?.role)) {
+      return {
+        success: false,
+        message: "Only Admin or Super Admin can suspend or activate accounts.",
+      };
+    }
+
+    const { error } = await supabase.rpc("mc_toggle_user_suspension", {
+      p_user_id: userId,
+      p_suspend: suspend,
+      p_reason: reason?.trim() || null,
+    });
+
+    if (error) return { success: false, message: error.message };
+
+    await supabase.from("audit_logs").insert({
+      user_id: user.id,
+      action: suspend ? "user_suspended" : "user_activated",
+      entity_type: "profile",
+      entity_id: userId,
+      details: { reason: reason || null },
+    });
+
+    revalidatePath("/dashboard/admin");
+    return {
+      success: true,
+      message: suspend
+        ? "Account suspended immediately."
+        : "Account reactivated.",
+    };
+  } catch (err) {
+    return {
+      success: false,
+      message:
+        err instanceof Error ? err.message : "Failed to update account status",
+    };
+  }
+}
+
+export async function removeUserAccount(
+  userId: string
+): Promise<{ success: boolean; message: string }> {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return { success: false, message: "Authentication required." };
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
+      .single();
+
+    if (!canManageUsers(profile?.role)) {
+      return {
+        success: false,
+        message: "Only Admin or Super Admin can remove user accounts.",
+      };
+    }
+
+    const { error } = await supabase.rpc("mc_remove_user", {
+      p_user_id: userId,
+    });
+
+    if (error) return { success: false, message: error.message };
+
+    await supabase.from("audit_logs").insert({
+      user_id: user.id,
+      action: "user_removed",
+      entity_type: "profile",
+      entity_id: userId,
+    });
+
+    revalidatePath("/dashboard/admin");
+    return { success: true, message: "User account removed." };
+  } catch (err) {
+    return {
+      success: false,
+      message: err instanceof Error ? err.message : "Failed to remove user",
     };
   }
 }

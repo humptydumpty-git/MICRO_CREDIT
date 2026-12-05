@@ -87,6 +87,14 @@ export default async function DisbursementVoucherPage({
               <span className="text-xs text-gray-500 block">Address</span>
               <span>{client?.address || "—"}</span>
             </div>
+            {loan.has_collateral && (
+              <div className="col-span-2 rounded-lg bg-teal-50 border border-teal-200 px-3 py-2 text-xs">
+                <span className="font-semibold text-teal-900">Pledged Collateral: </span>
+                {loan.collateral_type === "cash"
+                  ? `Cash Collateral — ${formatCurrency(Number(loan.collateral_cash_amount || 0))}`
+                  : loan.collateral_description || "Asset collateral recorded"}
+              </div>
+            )}
           </div>
 
           <div className="border-t border-b py-4 space-y-2 text-sm">

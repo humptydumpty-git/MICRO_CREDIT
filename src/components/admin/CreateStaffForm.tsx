@@ -6,6 +6,7 @@ import { createStaffUser } from "@/lib/actions/admin";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 
 export function CreateStaffForm() {
@@ -36,6 +37,10 @@ export function CreateStaffForm() {
     <Card>
       <CardHeader>
         <CardTitle className="text-base">Add Staff / Manager Account</CardTitle>
+        <p className="text-xs text-gray-500">
+          Any account created here forces the staff member to change their password on
+          first login.
+        </p>
       </CardHeader>
       <CardContent>
         <form onSubmit={handleSubmit} className="space-y-3">
@@ -89,11 +94,10 @@ export function CreateStaffForm() {
           </div>
 
           <div className="space-y-1">
-            <Label htmlFor="staff_password">Temporary Password *</Label>
-            <Input
+            <Label htmlFor="staff_password">Temporary First-Login Password *</Label>
+            <PasswordInput
               id="staff_password"
               name="password"
-              type="password"
               minLength={6}
               placeholder="Minimum 6 characters"
               required

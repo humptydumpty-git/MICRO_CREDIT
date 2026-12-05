@@ -163,7 +163,13 @@ export async function createGroupLoanApplications(
   groupId: string,
   principalPerMember: number,
   purpose: string,
-  formFee = 0
+  formFee = 0,
+  collateral?: {
+    has_collateral: boolean;
+    collateral_type: "cash" | "asset" | null;
+    collateral_cash_amount: number;
+    collateral_description: string | null;
+  }
 ): Promise<{ success: boolean; message: string }> {
   if (!Number.isFinite(principalPerMember) || principalPerMember < 100) {
     return {
@@ -244,6 +250,16 @@ export async function createGroupLoanApplications(
       guarantor_phone: head?.phone || "0000000000",
       guarantor_national_id: head?.national_id || null,
       guarantor_relationship: "Group Joint Liability",
+      has_collateral: Boolean(collateral?.has_collateral),
+      collateral_type: collateral?.has_collateral ? collateral.collateral_type : null,
+      collateral_cash_amount:
+        collateral?.has_collateral && collateral.collateral_type === "cash"
+          ? collateral.collateral_cash_amount
+          : 0,
+      collateral_description:
+        collateral?.has_collateral && collateral.collateral_type === "asset"
+          ? collateral.collateral_description
+          : null,
       status: "submitted",
       created_by: user.id,
     }));

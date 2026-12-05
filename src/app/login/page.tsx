@@ -12,14 +12,16 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
+import { GhanaCardInput } from "@/components/ui/ghana-card-input";
 import { Label } from "@/components/ui/label";
-import { SiteFooter } from "@/components/layout/SiteFooter";
+import { HumpLogoMark, SiteFooter } from "@/components/layout/SiteFooter";
 
 export default function LoginPage() {
   const [mode, setMode] = useState<"staff" | "client">("staff");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [ghanaCard, setGhanaCard] = useState("");
+  const [showForgotNote, setShowForgotNote] = useState(false);
 
   const handleStaffSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -55,9 +57,7 @@ export default function LoginPage() {
         <div className="w-full max-w-md space-y-5">
           <div className="text-center">
             <Link href="/" className="inline-flex items-center gap-2">
-              <div className="w-10 h-10 rounded-lg bg-teal-700 flex items-center justify-center text-white font-bold text-xl">
-                H
-              </div>
+              <HumpLogoMark className="w-10 h-10" />
               <span className="font-bold text-xl text-teal-950">Hump Credit</span>
             </Link>
           </div>
@@ -115,15 +115,32 @@ export default function LoginPage() {
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label htmlFor="password">Password</Label>
-                    <Input
+                    <div className="flex items-center justify-between">
+                      <Label htmlFor="password">Password</Label>
+                      <button
+                        type="button"
+                        onClick={() => setShowForgotNote((v) => !v)}
+                        className="text-xs text-teal-700 hover:underline font-medium"
+                      >
+                        Forgot password?
+                      </button>
+                    </div>
+                    <PasswordInput
                       id="password"
                       name="password"
-                      type="password"
                       placeholder="••••••••"
                       required
                     />
                   </div>
+
+                  {showForgotNote && (
+                    <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2.5 text-xs text-amber-900">
+                      <strong>Password Reset Required:</strong> If you forgot your
+                      password, please contact your <strong>Admin</strong> or{" "}
+                      <strong>Super Admin</strong>. They will reset your account and issue
+                      a temporary password requiring you to set a new password upon login.
+                    </div>
+                  )}
 
                   {error && (
                     <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-sm text-red-700">
@@ -138,8 +155,10 @@ export default function LoginPage() {
               ) : (
                 <form onSubmit={handleClientSubmit} className="space-y-4">
                   <div className="rounded-lg bg-teal-50 border border-teal-200 px-3 py-2 text-xs text-teal-900">
-                    Clients log in using their registered <strong>Full Name</strong> (at least
-                    two names) and their <strong>Ghana Card / ID digits</strong> as password.
+                    Clients cannot self-register. Your Client Portal becomes active only
+                    after your loan has been <strong>approved and disbursed</strong>. Log
+                    in using your registered <strong>Full Name</strong> and{" "}
+                    <strong>Ghana Card</strong>.
                   </div>
 
                   <div className="space-y-2">
@@ -154,20 +173,13 @@ export default function LoginPage() {
 
                   <div className="space-y-2">
                     <Label htmlFor="national_id">
-                      Ghana Card Number (Digits Only) *
+                      Ghana Card Number (Password) *
                     </Label>
-                    <Input
+                    <GhanaCardInput
                       id="national_id"
                       name="national_id"
-                      type="password"
-                      inputMode="numeric"
-                      pattern="[0-9]{6,20}"
-                      value={ghanaCard}
-                      onChange={(e) =>
-                        setGhanaCard(e.target.value.replace(/[^0-9]/g, ""))
-                      }
-                      placeholder="Digits only — no letters or hyphens"
                       required
+                      secretToggle
                     />
                   </div>
 
@@ -183,14 +195,8 @@ export default function LoginPage() {
                 </form>
               )}
 
-              <p className="text-center text-sm text-gray-600 mt-4">
-                New staff member?{" "}
-                <Link
-                  href="/signup"
-                  className="text-teal-700 font-medium hover:underline"
-                >
-                  Create staff account
-                </Link>
+              <p className="text-center text-xs text-gray-500 mt-4">
+                Staff accounts are created by an Admin or Super Admin.
               </p>
             </CardContent>
           </Card>
