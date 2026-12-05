@@ -22,6 +22,8 @@ interface DashboardHeaderProps {
     | "repayments"
     | "accounting"
     | "reports"
+    | "sms"
+    | "payroll"
     | "admin";
 }
 
@@ -78,15 +80,27 @@ export function DashboardHeader({
       visible: canViewReports(role),
     },
     {
+      key: "sms",
+      label: "SMS Logs",
+      href: "/dashboard/sms",
+      visible: staff,
+    },
+    {
+      key: "payroll",
+      label: "Payroll",
+      href: "/dashboard/payroll",
+      visible: canManageUsers(role),
+    },
+    {
       key: "admin",
-      label: "Users & Audit",
+      label: "Admin & Branches",
       href: "/dashboard/admin",
       visible: canManageUsers(role),
     },
   ];
 
   return (
-    <header className="bg-white border-b sticky top-0 z-40">
+    <header className="bg-white border-b sticky top-0 z-40 print:hidden">
       <div className="max-w-7xl mx-auto px-4 py-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Link href="/dashboard" className="flex items-center gap-2 shrink-0">
@@ -101,7 +115,6 @@ export function DashboardHeader({
             </div>
           </Link>
 
-          {/* Upper right: Global client search (staff) + user badge + sign out */}
           <div className="flex flex-wrap items-center justify-end gap-2.5 flex-1 min-w-0">
             {staff && <ClientSearchBox />}
 
@@ -124,7 +137,6 @@ export function DashboardHeader({
           </div>
         </div>
 
-        {/* Mobile/Tablet friendly horizontal scroll navigation */}
         <nav className="flex items-center gap-1 overflow-x-auto pb-0.5 -mx-1 px-1">
           {navItems
             .filter((item) => item.visible)

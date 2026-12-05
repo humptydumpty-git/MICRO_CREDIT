@@ -5,6 +5,7 @@ import { getCurrentUser } from "@/lib/actions/auth";
 import { formatCurrency } from "@/lib/calculations/loan";
 import { canRecordPayments, isStaff, normalizeRole } from "@/lib/utils/roles";
 import { PaymentForm } from "@/components/forms/PaymentForm";
+import { OfflineSyncBar } from "@/components/repayments/OfflineSyncBar";
 import { ReminderSmsButton } from "@/components/repayments/ReminderSmsButton";
 import { DashboardHeader } from "@/components/layout/DashboardHeader";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -36,13 +37,14 @@ export default async function RepaymentsPage({
 
     const { data: myPayments } = myLoans?.length
       ? await supabase
-          .from("repayments")
+          .from("transactions")
           .select("*")
+          .eq("type", "repayment")
           .in(
             "loan_id",
             myLoans.map((l) => l.id)
           )
-          .order("paid_at", { ascending: false })
+          .order("created_at", { ascending: false })
       : { data: [] };
 
     return (
@@ -68,18 +70,26 @@ export default async function RepaymentsPage({
               ) : (
                 <div className="divide-y text-sm">
                   {myPayments.map((r) => (
-                    <div key={r.id} className="py-3 flex justify-between">
+                    <div key={r.id} className="py-3 flex justify-between items-center">
                       <div>
                         <p className="font-medium capitalize">
-                          {r.payment_method.replace("_", " ")}
+                          {(r.payment_method || "cash").replace("_", " ")}
                         </p>
                         <p className="text-xs text-gray-500">
-                          {new Date(r.paid_at).toLocaleString()}
+                          {new Date(r.created_at).toLocaleString()}
                         </p>
                       </div>
-                      <span className="font-semibold text-teal-700">
-                        {formatCurrency(Number(r.amount))}
-                      </span>
+                      <div className="text-right">
+                        <span className="font-semibold text-teal-700 block">
+                          {formatCurrency(Number(r.amount))}
+                        </span>
+                        <Link
+                          href={`/dashboard/repayments/${r.id}/receipt`}
+                          className="text-xs text-teal-700 hover:underline"
+                        >
+                          Receipt
+                        </Link>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -101,14 +111,15 @@ export default async function RepaymentsPage({
         .eq("status", "active")
         .order("created_at", { ascending: false }),
       supabase
-        .from("repayments")
+        .from("transactions")
         .select("*, loans(id, clients(id, full_name))")
-        .order("paid_at", { ascending: false })
+        .eq("type", "repayment")
+        .order("created_at", { ascending: false })
         .limit(20),
       supabase
         .from("repayment_schedules")
         .select(
-          "id, week_number, due_date, expected_amount, paid_amount, loans(id, clients(id, full_name, phone))"
+          "id, week_number, due_date, amount_due, amount_paid, loans(id, clients(id, full_name, phone))"
         )
         .lte("due_date", today)
         .neq("status", "paid")
@@ -144,10 +155,12 @@ export default async function RepaymentsPage({
             Repayments &amp; Collections Queue
           </h1>
           <p className="text-sm text-gray-500">
-            Record weekly installments and send one-click SMS reminders for due/overdue
-            accounts.
+            Record weekly installments (with offline field sync), print receipts, and send
+            SMS reminders.
           </p>
         </div>
+
+        <OfflineSyncBar />
 
         <div className="grid lg:grid-cols-3 gap-6">
           <div className="lg:col-span-1">
@@ -179,8 +192,10 @@ export default async function RepaymentsPage({
                         clients: { id: string; full_name: string; phone: string } | null;
                       } | null;
                       const isOverdue = s.due_date < today;
-                      const due =
-                        Number(s.expected_amount) - Number(s.paid_amount);
+                      const due = Math.max(
+                        0,
+                        Number(s.amount_due) - Number(s.amount_paid || 0)
+                      );
 
                       return (
                         <div
@@ -261,13 +276,21 @@ export default async function RepaymentsPage({
                               </span>
                             )}
                             <p className="text-xs text-gray-500 capitalize">
-                              {r.payment_method.replace("_", " ")} •{" "}
-                              {new Date(r.paid_at).toLocaleString()}
+                              {(r.payment_method || "cash").replace("_", " ")} •{" "}
+                              {new Date(r.created_at).toLocaleString()}
                             </p>
                           </div>
-                          <span className="font-semibold text-teal-700">
-                            {formatCurrency(Number(r.amount))}
-                          </span>
+                          <div className="text-right">
+                            <span className="font-semibold text-teal-700 block">
+                              {formatCurrency(Number(r.amount))}
+                            </span>
+                            <Link
+                              href={`/dashboard/repayments/${r.id}/receipt`}
+                              className="text-[11px] text-teal-700 hover:underline"
+                            >
+                              Receipt
+                            </Link>
+                          </div>
                         </div>
                       );
                     })}

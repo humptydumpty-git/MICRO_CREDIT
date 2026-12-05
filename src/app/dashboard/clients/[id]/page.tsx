@@ -14,6 +14,7 @@ import {
 } from "@/lib/utils/roles";
 import { DashboardHeader } from "@/components/layout/DashboardHeader";
 import { ClientDocumentsPanel } from "@/components/clients/ClientDocumentsPanel";
+import { KycNotesForm } from "@/components/clients/KycNotesForm";
 import { ReassignOfficerForm } from "@/components/clients/ReassignOfficerForm";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -204,6 +205,14 @@ export default async function ClientDetailPage({
                   clientId={client.id}
                   currentOfficerId={client.assigned_officer_id}
                   officers={officers}
+                />
+              )}
+
+              {canCreateClient(role) && (
+                <KycNotesForm
+                  clientId={client.id}
+                  currentStatus={client.kyc_status}
+                  initialNotes={client.kyc_notes || ""}
                 />
               )}
 

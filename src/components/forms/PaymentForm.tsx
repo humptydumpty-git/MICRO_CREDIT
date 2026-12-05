@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { recordPayment } from "@/lib/actions/loans";
 import { formatCurrency } from "@/lib/calculations/loan";
+import { queueOfflinePayment } from "@/lib/offline/paymentQueue";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -64,12 +65,38 @@ export function PaymentForm({
       formData.set("loan_id", selectedLoanId);
     }
 
-    const res = await recordPayment(formData);
-    setFeedback({ type: res.success ? "success" : "error", text: res.message });
-    setLoading(false);
+    const queueFallback = async () => {
+      await queueOfflinePayment({
+        loan_id: selectedLoanId,
+        loan_label: activeOption?.label || selectedLoanId,
+        amount: Number(formData.get("amount") || 0),
+        payment_method: String(formData.get("payment_method") || "cash"),
+        reference: String(formData.get("reference") || ""),
+        notes: String(formData.get("notes") || ""),
+      });
+      window.dispatchEvent(new Event("mc-offline-queue-updated"));
+      setFeedback({
+        type: "success",
+        text: "Device is offline — repayment saved to local queue and will auto-sync when online.",
+      });
+      setLoading(false);
+    };
 
-    if (res.success) {
-      router.refresh();
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      await queueFallback();
+      return;
+    }
+
+    try {
+      const res = await recordPayment(formData);
+      setFeedback({ type: res.success ? "success" : "error", text: res.message });
+      setLoading(false);
+
+      if (res.success) {
+        router.refresh();
+      }
+    } catch {
+      await queueFallback();
     }
   };
 
@@ -175,7 +202,7 @@ export function PaymentForm({
             </div>
           )}
 
-          <Button type="submit" className="w-full" disabled={loading || disabled}>
+          <Button type="submit" className="w-full min-h-[42px]" disabled={loading || disabled}>
             {loading ? "Recording..." : "Record Payment"}
           </Button>
         </form>

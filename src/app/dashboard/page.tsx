@@ -186,7 +186,7 @@ export default async function DashboardPage() {
                       </div>
                       <p className="font-semibold text-teal-700">
                         {formatCurrency(
-                          Number(s.expected_amount) - Number(s.paid_amount)
+                          Number(s.amount_due) - Number(s.amount_paid || 0)
                         )}
                       </p>
                     </div>
@@ -228,14 +228,14 @@ export default async function DashboardPage() {
       .limit(6),
     supabase
       .from("repayment_schedules")
-      .select("id, week_number, due_date, expected_amount, paid_amount, loans(id, clients(id, full_name, phone))")
+      .select("id, week_number, due_date, amount_due, amount_paid, loans(id, clients(id, full_name, phone))")
       .lt("due_date", today)
       .neq("status", "paid")
       .order("due_date", { ascending: true })
       .limit(6),
     supabase
       .from("repayment_schedules")
-      .select("id, week_number, due_date, expected_amount, paid_amount, loans(id, clients(id, full_name, phone))")
+      .select("id, week_number, due_date, amount_due, amount_paid, loans(id, clients(id, full_name, phone))")
       .eq("due_date", today)
       .neq("status", "paid")
       .limit(6),
@@ -526,7 +526,7 @@ export default async function DashboardPage() {
                   } | null;
                   const isOverdue = s.due_date < today;
                   const remaining =
-                    Number(s.expected_amount) - Number(s.paid_amount);
+                    Number(s.amount_due) - Number(s.amount_paid || 0);
 
                   return (
                     <div

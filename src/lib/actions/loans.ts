@@ -13,6 +13,7 @@ import {
   canApproveLoans,
   canDisburse,
   canRecordPayments,
+  isAdminOrManager,
 } from "@/lib/utils/roles";
 import { sendMicrocreditSms } from "@/lib/sms";
 
@@ -1189,6 +1190,495 @@ export async function sendRepaymentReminderSms(
     return {
       success: false,
       message: err instanceof Error ? err.message : "Failed to send SMS reminder",
+    };
+  }
+}
+
+export async function saveLoanAppraisal(
+  applicationId: string,
+  appraisalNotes: string,
+  riskFlag: string
+): Promise<{ success: boolean; message: string }> {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return { success: false, message: "Authentication required." };
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
+      .single();
+
+    if (!canApproveLoans(profile?.role)) {
+      return { success: false, message: "Insufficient permissions." };
+    }
+
+    const { error } = await supabase
+      .from("loan_applications")
+      .update({
+        appraisal_notes: appraisalNotes.trim() || null,
+        risk_flag: riskFlag || "low",
+      })
+      .eq("id", applicationId);
+
+    if (error) return { success: false, message: error.message };
+
+    await supabase.from("audit_logs").insert({
+      user_id: user.id,
+      action: "loan_appraisal_updated",
+      entity_type: "loan_application",
+      entity_id: applicationId,
+      details: { risk_flag: riskFlag, appraisal_notes: appraisalNotes },
+    });
+
+    revalidatePath(`/dashboard/loans/${applicationId}`);
+    return { success: true, message: "Credit appraisal saved." };
+  } catch (err) {
+    return {
+      success: false,
+      message: err instanceof Error ? err.message : "Failed to save appraisal",
+    };
+  }
+}
+
+export async function assessLatePenalty(
+  loanId: string,
+  scheduleId: string,
+  penaltyAmount: number,
+  notes?: string
+): Promise<{ success: boolean; message: string }> {
+  const fee = roundMoney(Number(penaltyAmount));
+  if (!Number.isFinite(fee) || fee <= 0) {
+    return { success: false, message: "Penalty amount must be greater than zero." };
+  }
+
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return { success: false, message: "Authentication required." };
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
+      .single();
+
+    if (!canApproveLoans(profile?.role)) {
+      return { success: false, message: "Insufficient permissions to assess penalties." };
+    }
+
+    const [{ data: loan }, { data: sched }] = await Promise.all([
+      supabase
+        .from("loans")
+        .select("*, clients(full_name, phone)")
+        .eq("id", loanId)
+        .single(),
+      supabase
+        .from("repayment_schedules")
+        .select("*")
+        .eq("id", scheduleId)
+        .single(),
+    ]);
+
+    if (!loan || !sched) {
+      return { success: false, message: "Loan or installment not found." };
+    }
+    if (loan.status !== "active") {
+      return { success: false, message: "Penalties apply only to active loans." };
+    }
+
+    const nextAmountDue = roundMoney(Number(sched.amount_due) + fee);
+    const nextPenaltyFee = roundMoney(Number(sched.penalty_fee || 0) + fee);
+    const nextBalance = roundMoney(Number(loan.outstanding_balance) + fee);
+    const nextLoanPenalty = roundMoney(Number(loan.penalty_amount || 0) + fee);
+
+    await Promise.all([
+      supabase
+        .from("repayment_schedules")
+        .update({
+          amount_due: nextAmountDue,
+          penalty_fee: nextPenaltyFee,
+          status: sched.status === "pending" ? "overdue" : sched.status,
+        })
+        .eq("id", sched.id),
+      supabase
+        .from("loans")
+        .update({
+          outstanding_balance: nextBalance,
+          penalty_amount: nextLoanPenalty,
+        })
+        .eq("id", loan.id),
+    ]);
+
+    const ref = `PEN-${loan.id.slice(0, 6).toUpperCase()}-W${sched.week_number}`;
+    await supabase.from("transactions").insert({
+      loan_id: loan.id,
+      client_id: loan.client_id,
+      type: "penalty",
+      amount: fee,
+      payment_method: "adjustment",
+      reference: ref,
+      notes:
+        notes?.trim() ||
+        `Late payment penalty assessed on Week ${sched.week_number}`,
+      recorded_by: user.id,
+    });
+
+    await supabase.from("audit_logs").insert({
+      user_id: user.id,
+      action: "late_penalty_assessed",
+      entity_type: "loan",
+      entity_id: loan.id,
+      details: { schedule_id: sched.id, week: sched.week_number, fee, notes },
+    });
+
+    revalidatePath(`/dashboard/loans/${loan.id}`);
+    revalidatePath("/dashboard/accounting");
+    revalidatePath("/dashboard/reports");
+    return {
+      success: true,
+      message: `Late penalty of GHS ${fee.toFixed(2)} added to Week ${sched.week_number}.`,
+    };
+  } catch (err) {
+    return {
+      success: false,
+      message: err instanceof Error ? err.message : "Failed to assess penalty",
+    };
+  }
+}
+
+export async function earlySettleLoan(
+  loanId: string,
+  discountAmount: number,
+  paymentMethod: string,
+  reference?: string
+): Promise<{ success: boolean; message: string }> {
+  const discount = Math.max(0, roundMoney(Number(discountAmount || 0)));
+
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return { success: false, message: "Authentication required." };
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
+      .single();
+
+    if (!canRecordPayments(profile?.role)) {
+      return { success: false, message: "Insufficient permissions." };
+    }
+
+    const { data: loan } = await supabase
+      .from("loans")
+      .select("*, clients(full_name, phone)")
+      .eq("id", loanId)
+      .single();
+
+    if (!loan) return { success: false, message: "Loan not found." };
+    if (loan.status !== "active") {
+      return { success: false, message: "Only active loans can be settled early." };
+    }
+
+    const currentBalance = Number(loan.outstanding_balance);
+    if (discount > Number(loan.interest_amount)) {
+      return {
+        success: false,
+        message: "Early settlement discount cannot exceed total interest.",
+      };
+    }
+
+    const cashDue = Math.max(0, roundMoney(currentBalance - discount));
+    const nowIso = new Date().toISOString();
+    const ref =
+      reference?.trim() || `EARLY-${loan.id.slice(0, 8).toUpperCase()}`;
+
+    await supabase
+      .from("loans")
+      .update({
+        outstanding_balance: 0,
+        early_settlement_discount: roundMoney(
+          Number(loan.early_settlement_discount || 0) + discount
+        ),
+        closed_reason: "early_settlement",
+        status: "closed",
+      })
+      .eq("id", loan.id);
+
+    const { data: openSchedules } = await supabase
+      .from("repayment_schedules")
+      .select("*")
+      .eq("loan_id", loan.id)
+      .neq("status", "paid");
+
+    for (const s of openSchedules || []) {
+      await supabase
+        .from("repayment_schedules")
+        .update({
+          amount_paid: Number(s.amount_due),
+          status: "paid",
+          paid_at: nowIso,
+        })
+        .eq("id", s.id);
+    }
+
+    await supabase.from("transactions").insert({
+      loan_id: loan.id,
+      client_id: loan.client_id,
+      type: "repayment",
+      amount: cashDue,
+      payment_method: paymentMethod || "cash",
+      reference: ref,
+      notes:
+        discount > 0
+          ? `Early settlement (interest waiver: GHS ${discount.toFixed(2)})`
+          : "Early full loan settlement",
+      recorded_by: user.id,
+    });
+
+    await supabase.from("audit_logs").insert({
+      user_id: user.id,
+      action: "loan_early_settled",
+      entity_type: "loan",
+      entity_id: loan.id,
+      details: { cash_paid: cashDue, discount_waived: discount },
+    });
+
+    const clientInfo = loan.clients as { full_name?: string; phone?: string } | null;
+    if (clientInfo?.phone) {
+      try {
+        await sendMicrocreditSms(
+          clientInfo.phone,
+          "loan_closed",
+          {
+            name: clientInfo.full_name || "Customer",
+            amount: cashDue,
+            deposit_amount: Number(loan.deposit_amount),
+          },
+          user.id
+        );
+      } catch {
+        // SMS optional
+      }
+    }
+
+    revalidatePath(`/dashboard/loans/${loan.id}`);
+    revalidatePath("/dashboard/loans");
+    revalidatePath("/dashboard/repayments");
+    revalidatePath("/dashboard/accounting");
+    return {
+      success: true,
+      message: `Loan settled early. Collected GHS ${cashDue.toFixed(2)}${
+        discount > 0 ? ` (waived GHS ${discount.toFixed(2)})` : ""
+      }.`,
+    };
+  } catch (err) {
+    return {
+      success: false,
+      message: err instanceof Error ? err.message : "Failed to settle loan early",
+    };
+  }
+}
+
+export async function writeOffLoan(
+  loanId: string,
+  reason: string
+): Promise<{ success: boolean; message: string }> {
+  if (!reason.trim()) {
+    return { success: false, message: "Please provide a write-off reason." };
+  }
+
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return { success: false, message: "Authentication required." };
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
+      .single();
+
+    if (!isAdminOrManager(profile?.role)) {
+      return {
+        success: false,
+        message: "Only Super Admins and Branch Managers can write off loans.",
+      };
+    }
+
+    const { data: loan } = await supabase
+      .from("loans")
+      .select("*")
+      .eq("id", loanId)
+      .single();
+
+    if (!loan) return { success: false, message: "Loan not found." };
+    if (loan.status !== "active") {
+      return { success: false, message: "Only active loans can be written off." };
+    }
+
+    await supabase
+      .from("loans")
+      .update({
+        status: "written_off",
+        closed_reason: `written_off: ${reason.trim()}`,
+      })
+      .eq("id", loan.id);
+
+    await supabase.from("audit_logs").insert({
+      user_id: user.id,
+      action: "loan_written_off",
+      entity_type: "loan",
+      entity_id: loan.id,
+      details: {
+        outstanding_written_off: Number(loan.outstanding_balance),
+        reason: reason.trim(),
+      },
+    });
+
+    revalidatePath(`/dashboard/loans/${loan.id}`);
+    revalidatePath("/dashboard/loans");
+    revalidatePath("/dashboard/reports");
+    return { success: true, message: "Loan marked as Written Off." };
+  } catch (err) {
+    return {
+      success: false,
+      message: err instanceof Error ? err.message : "Failed to write off loan",
+    };
+  }
+}
+
+export async function restructureLoan(
+  loanId: string,
+  extraWeeks: number,
+  reason: string
+): Promise<{ success: boolean; message: string }> {
+  const weeks = Math.floor(Number(extraWeeks));
+  if (!Number.isFinite(weeks) || weeks < 1 || weeks > 24) {
+    return { success: false, message: "Additional weeks must be between 1 and 24." };
+  }
+
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return { success: false, message: "Authentication required." };
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
+      .single();
+
+    if (!isAdminOrManager(profile?.role)) {
+      return {
+        success: false,
+        message: "Only Super Admins and Branch Managers can restructure loans.",
+      };
+    }
+
+    const { data: loan } = await supabase
+      .from("loans")
+      .select("*")
+      .eq("id", loanId)
+      .single();
+
+    if (!loan || loan.status !== "active") {
+      return { success: false, message: "Only active loans can be restructured." };
+    }
+
+    const { data: unpaidSchedules } = await supabase
+      .from("repayment_schedules")
+      .select("*")
+      .eq("loan_id", loan.id)
+      .neq("status", "paid")
+      .order("week_number", { ascending: true });
+
+    if (!unpaidSchedules || unpaidSchedules.length === 0) {
+      return { success: false, message: "No unpaid installments left to restructure." };
+    }
+
+    const totalUnpaid = roundMoney(
+      unpaidSchedules.reduce(
+        (sum, s) => sum + Math.max(0, Number(s.amount_due) - Number(s.amount_paid || 0)),
+        0
+      )
+    );
+
+    const newInstallmentCount = unpaidSchedules.length + weeks;
+    const newWeekly = roundMoney(totalUnpaid / newInstallmentCount);
+    const maxWeekNum = unpaidSchedules[unpaidSchedules.length - 1].week_number;
+
+    // Delete unpaid rows and replace with rescheduled weekly installments starting +7 days from today
+    await supabase
+      .from("repayment_schedules")
+      .delete()
+      .eq("loan_id", loan.id)
+      .neq("status", "paid");
+
+    const startWeek = unpaidSchedules[0].week_number;
+    const today = new Date();
+    const newRows = [];
+    let allocated = 0;
+
+    for (let i = 0; i < newInstallmentCount; i++) {
+      const due = new Date(today);
+      due.setDate(today.getDate() + (i + 1) * 7);
+      const isLast = i === newInstallmentCount - 1;
+      const amt = isLast ? roundMoney(totalUnpaid - allocated) : newWeekly;
+      allocated = roundMoney(allocated + amt);
+
+      newRows.push({
+        loan_id: loan.id,
+        week_number: startWeek + i,
+        due_date: due.toISOString().split("T")[0],
+        amount_due: amt,
+        amount_paid: 0,
+        status: "pending",
+      });
+    }
+
+    await supabase.from("repayment_schedules").insert(newRows);
+    await supabase
+      .from("loans")
+      .update({ weekly_installment: newWeekly })
+      .eq("id", loan.id);
+
+    await supabase.from("audit_logs").insert({
+      user_id: user.id,
+      action: "loan_restructured",
+      entity_type: "loan",
+      entity_id: loan.id,
+      details: {
+        previous_last_week: maxWeekNum,
+        new_installments: newInstallmentCount,
+        new_weekly_installment: newWeekly,
+        reason: reason.trim() || "Borrower hardship reschedule",
+      },
+    });
+
+    revalidatePath(`/dashboard/loans/${loan.id}`);
+    return {
+      success: true,
+      message: `Loan restructured across ${newInstallmentCount} weekly installments (${newWeekly.toFixed(
+        2
+      )}/wk).`,
+    };
+  } catch (err) {
+    return {
+      success: false,
+      message: err instanceof Error ? err.message : "Failed to restructure loan",
     };
   }
 }
