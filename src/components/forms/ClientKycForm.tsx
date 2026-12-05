@@ -8,8 +8,22 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-export function ClientKycForm() {
+interface OfficerOption {
+  id: string;
+  full_name: string | null;
+  email: string | null;
+  role: string;
+}
+
+interface Props {
+  officers?: OfficerOption[];
+  canAssignOfficer?: boolean;
+}
+
+export function ClientKycForm({ officers = [], canAssignOfficer = false }: Props) {
   const router = useRouter();
+  const [nationalId, setNationalId] = useState("");
+  const [phone, setPhone] = useState("");
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
@@ -35,49 +49,67 @@ export function ClientKycForm() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-lg">Client & KYC Details</CardTitle>
+        <CardTitle className="text-lg">Client &amp; KYC Registration</CardTitle>
       </CardHeader>
       <CardContent>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
-              <Label htmlFor="full_name">Full Name *</Label>
+              <Label htmlFor="full_name">Full Name (Unique, min. 2 names) *</Label>
               <Input
                 id="full_name"
                 name="full_name"
-                placeholder="e.g. Ama Mensah"
+                placeholder="e.g. Ama Akosua Mensah"
                 required
               />
+              <p className="text-[11px] text-gray-500">
+                Also used for Client Portal login. Must be unique across all clients.
+              </p>
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="phone">Phone Number *</Label>
+              <Label htmlFor="phone">Mobile Number (Unique) *</Label>
               <Input
                 id="phone"
                 name="phone"
                 type="tel"
+                inputMode="numeric"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value.replace(/[^0-9+]/g, ""))}
                 placeholder="024XXXXXXX"
                 required
               />
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="email">Email</Label>
+              <Label htmlFor="national_id">
+                Ghana Card / ID Number (Numbers Only, Unique) *
+              </Label>
+              <Input
+                id="national_id"
+                name="national_id"
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]{6,20}"
+                value={nationalId}
+                onChange={(e) =>
+                  setNationalId(e.target.value.replace(/[^0-9]/g, ""))
+                }
+                placeholder="Digits only e.g. 1234567890"
+                required
+              />
+              <p className="text-[11px] text-gray-500">
+                Digits only (no letters or hyphens). Serves as the client&apos;s portal password.
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="email">Email (optional)</Label>
               <Input
                 id="email"
                 name="email"
                 type="email"
                 placeholder="client@example.com"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="national_id">National ID / Ghana Card *</Label>
-              <Input
-                id="national_id"
-                name="national_id"
-                placeholder="GHA-XXXXXXXXX-X"
-                required
               />
             </div>
 
@@ -102,6 +134,38 @@ export function ClientKycForm() {
                 placeholder="0.00"
               />
             </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="form_fee">Registration / Form Fee Paid (GHS)</Label>
+              <Input
+                id="form_fee"
+                name="form_fee"
+                type="number"
+                min={0}
+                step="0.01"
+                defaultValue="0"
+                placeholder="e.g. 20.00"
+              />
+            </div>
+
+            {canAssignOfficer && officers.length > 0 && (
+              <div className="space-y-1.5">
+                <Label htmlFor="assigned_officer_id">Assign to Staff Officer</Label>
+                <select
+                  id="assigned_officer_id"
+                  name="assigned_officer_id"
+                  defaultValue=""
+                  className="flex h-10 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm"
+                >
+                  <option value="">Assign to me (default)</option>
+                  {officers.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.full_name || o.email} ({o.role.replace("_", " ")})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           <div className="space-y-1.5">
@@ -126,8 +190,8 @@ export function ClientKycForm() {
             </div>
           )}
 
-          <Button type="submit" disabled={loading}>
-            {loading ? "Saving client..." : "Register Client"}
+          <Button type="submit" disabled={loading} className="w-full sm:w-auto min-h-[44px]">
+            {loading ? "Saving client..." : "Register Client & Provision Portal"}
           </Button>
         </form>
       </CardContent>

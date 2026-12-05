@@ -10,7 +10,7 @@ export interface AuthResult {
 }
 
 export async function getCurrentUser(): Promise<{
-  user: { id: string; email?: string } | null;
+  user: { id: string; email?: string };
   profile: Profile | null;
 } | null> {
   try {
@@ -65,6 +65,65 @@ export async function signIn(_prevState: AuthResult, formData: FormData): Promis
     return {
       success: false,
       message: err instanceof Error ? err.message : "Failed to sign in.",
+    };
+  }
+
+  redirect("/dashboard");
+}
+
+export async function clientPortalSignIn(
+  _prevState: AuthResult,
+  formData: FormData
+): Promise<AuthResult> {
+  const fullName = String(formData.get("full_name") || "").trim();
+  const nationalId = String(formData.get("national_id") || "").trim();
+
+  if (fullName.split(/\s+/).filter(Boolean).length < 2) {
+    return {
+      success: false,
+      message: "Please enter your full name (at least two names).",
+    };
+  }
+
+  if (!/^[0-9]{6,20}$/.test(nationalId)) {
+    return {
+      success: false,
+      message: "Ghana Card number must contain numbers only (no letters or hyphens).",
+    };
+  }
+
+  try {
+    const supabase = await createClient();
+    const { data: portalEmail, error: rpcError } = await supabase.rpc(
+      "mc_lookup_client_login",
+      {
+        p_full_name: fullName,
+        p_national_id: nationalId,
+      }
+    );
+
+    if (rpcError || !portalEmail) {
+      return {
+        success: false,
+        message: "No matching client found with that Full Name and Ghana Card number.",
+      };
+    }
+
+    const { error: signInError } = await supabase.auth.signInWithPassword({
+      email: String(portalEmail),
+      password: nationalId,
+    });
+
+    if (signInError) {
+      return {
+        success: false,
+        message: "Invalid credentials. Confirm your Full Name and numeric Ghana Card.",
+      };
+    }
+  } catch (err) {
+    return {
+      success: false,
+      message: err instanceof Error ? err.message : "Client portal sign in failed.",
     };
   }
 

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { signOut } from "@/lib/actions/auth";
 import {
+  canManageUsers,
   canRecordPayments,
   canViewReports,
   getRoleDefinition,
@@ -8,11 +9,20 @@ import {
   normalizeRole,
 } from "@/lib/utils/roles";
 import { Button } from "@/components/ui/button";
+import { ClientSearchBox } from "@/components/layout/ClientSearchBox";
 
 interface DashboardHeaderProps {
   userName?: string | null;
   userRole?: string | null;
-  active?: "dashboard" | "clients" | "loans" | "repayments" | "reports";
+  active?:
+    | "dashboard"
+    | "clients"
+    | "groups"
+    | "loans"
+    | "repayments"
+    | "accounting"
+    | "reports"
+    | "admin";
 }
 
 export function DashboardHeader({
@@ -22,6 +32,7 @@ export function DashboardHeader({
 }: DashboardHeaderProps) {
   const role = normalizeRole(userRole);
   const roleDef = getRoleDefinition(role);
+  const staff = isStaff(role);
 
   const navItems: Array<{
     key: NonNullable<DashboardHeaderProps["active"]>;
@@ -34,16 +45,17 @@ export function DashboardHeader({
       key: "clients",
       label: "Clients",
       href: "/dashboard/clients",
-      visible: isStaff(role),
+      visible: staff,
+    },
+    {
+      key: "groups",
+      label: "Group Loans",
+      href: "/dashboard/groups",
+      visible: staff,
     },
     {
       key: "loans",
-      label:
-        role === "client"
-          ? "My Loans"
-          : role === "guarantor"
-          ? "Guaranteed Loans"
-          : "Loans",
+      label: role === "client" ? "My Loans" : "Loans",
       href: "/dashboard/loans",
       visible: true,
     },
@@ -54,60 +66,82 @@ export function DashboardHeader({
       visible: canRecordPayments(role) || role === "client",
     },
     {
+      key: "accounting",
+      label: "Accounting",
+      href: "/dashboard/accounting",
+      visible: canViewReports(role),
+    },
+    {
       key: "reports",
       label: "Reports",
       href: "/dashboard/reports",
       visible: canViewReports(role),
     },
+    {
+      key: "admin",
+      label: "Users & Audit",
+      href: "/dashboard/admin",
+      visible: canManageUsers(role),
+    },
   ];
 
   return (
     <header className="bg-white border-b sticky top-0 z-40">
-      <div className="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-6">
-          <Link href="/dashboard" className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-teal-700 flex items-center justify-center text-white font-bold text-sm">
-              M
+      <div className="max-w-7xl mx-auto px-4 py-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Link href="/dashboard" className="flex items-center gap-2 shrink-0">
+            <div className="w-9 h-9 rounded-lg bg-teal-700 flex items-center justify-center text-white font-bold text-base">
+              H
             </div>
-            <span className="font-semibold text-teal-950">MicroCredit</span>
+            <div>
+              <span className="font-bold text-teal-950 block leading-none">
+                Hump Credit
+              </span>
+              <span className="text-[11px] text-gray-500">Microcredit Portal</span>
+            </div>
           </Link>
 
-          <nav className="flex items-center gap-1 overflow-x-auto">
-            {navItems
-              .filter((item) => item.visible)
-              .map((item) => (
-                <Link
-                  key={item.key}
-                  href={item.href}
-                  className={`px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap transition ${
-                    active === item.key
-                      ? "bg-teal-50 text-teal-800"
-                      : "text-gray-600 hover:bg-gray-100 hover:text-gray-900"
-                  }`}
-                >
-                  {item.label}
-                </Link>
-              ))}
-          </nav>
+          {/* Upper right: Global client search (staff) + user badge + sign out */}
+          <div className="flex flex-wrap items-center justify-end gap-2.5 flex-1 min-w-0">
+            {staff && <ClientSearchBox />}
+
+            <div className="text-right hidden md:block shrink-0">
+              <p className="text-sm font-medium text-gray-900 leading-tight">
+                {userName || "User"}
+              </p>
+              <span
+                className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border mt-0.5 ${roleDef.badgeClass}`}
+              >
+                {roleDef.label}
+              </span>
+            </div>
+
+            <form action={signOut} className="shrink-0">
+              <Button type="submit" variant="outline" size="sm" className="min-h-[36px]">
+                Sign out
+              </Button>
+            </form>
+          </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <div className="text-right hidden sm:block">
-            <p className="text-sm font-medium text-gray-900 leading-tight">
-              {userName || "User"}
-            </p>
-            <span
-              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border mt-0.5 ${roleDef.badgeClass}`}
-            >
-              {roleDef.label}
-            </span>
-          </div>
-          <form action={signOut}>
-            <Button type="submit" variant="outline" size="sm">
-              Sign out
-            </Button>
-          </form>
-        </div>
+        {/* Mobile/Tablet friendly horizontal scroll navigation */}
+        <nav className="flex items-center gap-1 overflow-x-auto pb-0.5 -mx-1 px-1">
+          {navItems
+            .filter((item) => item.visible)
+            .map((item) => (
+              <Link
+                key={item.key}
+                href={item.href}
+                className={`px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap transition min-h-[36px] inline-flex items-center ${
+                  active === item.key
+                    ? "bg-teal-50 text-teal-800 border border-teal-200"
+                    : "text-gray-600 hover:bg-gray-100 hover:text-gray-900"
+                }`}
+              >
+                {item.label}
+              </Link>
+            ))}
+        </nav>
       </div>
     </header>
   );

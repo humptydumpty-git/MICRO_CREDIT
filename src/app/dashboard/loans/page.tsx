@@ -1,129 +1,186 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
+import { Plus } from "lucide-react";
+import { createClient } from "@/lib/supabase/server";
 import { getCurrentUser } from "@/lib/actions/auth";
-import { getLoans, getLoanApplications } from "@/lib/actions/loans";
-import { canManageClients, normalizeRole } from "@/lib/utils/roles";
-import { DashboardHeader } from "@/components/layout/DashboardHeader";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatCurrency } from "@/lib/calculations/loan";
-
-export const dynamic = "force-dynamic";
+import {
+  canApproveLoans,
+  canCreateLoan,
+  canDisburseLoans,
+  isStaff,
+  normalizeRole,
+} from "@/lib/utils/roles";
+import { DashboardHeader } from "@/components/layout/DashboardHeader";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 export default async function LoansPage() {
   const current = await getCurrentUser();
-  const profile = current?.profile;
-  const role = normalizeRole(profile?.role);
-  const canCreate = canManageClients(role);
+  if (!current) redirect("/login");
 
-  const { data: rawLoans } = await getLoans();
-  const { data: rawApps } = await getLoanApplications();
+  const role = normalizeRole(current.profile?.role);
+  const staff = isStaff(role);
+  const supabase = await createClient();
 
-  const userEmail = (profile?.email || current?.user?.email || "").toLowerCase();
-  const userPhone = profile?.phone || "";
+  let clientScopeId: string | null = null;
+  if (role === "client") {
+    const { data: myClient } = await supabase
+      .from("clients")
+      .select("id")
+      .eq("user_id", current.user.id)
+      .maybeSingle();
+    clientScopeId = myClient?.id || null;
+  }
 
-  const loans =
-    role === "client"
-      ? (rawLoans || []).filter(
-          (l: any) =>
-            (userEmail && l.clients?.email?.toLowerCase() === userEmail) ||
-            (userPhone && l.clients?.phone === userPhone)
-        )
-      : rawLoans || [];
+  let loansQuery = supabase
+    .from("loans")
+    .select("*, clients(id, full_name)")
+    .order("created_at", { ascending: false });
 
-  const applications =
-    role === "client"
-      ? (rawApps || []).filter(
-          (a: any) =>
-            (userEmail && a.clients?.email?.toLowerCase() === userEmail) ||
-            (userPhone && a.clients?.phone === userPhone) ||
-            a.created_by === current?.user?.id
-        )
-      : role === "guarantor"
-      ? (rawApps || []).filter(
-          (a: any) => userPhone && a.guarantor_phone === userPhone
-        )
-      : rawApps || [];
+  let appsQuery = supabase
+    .from("loan_applications")
+    .select("*, clients(id, full_name)")
+    .order("created_at", { ascending: false });
+
+  if (role === "client") {
+    if (clientScopeId) {
+      loansQuery = loansQuery.eq("client_id", clientScopeId);
+      appsQuery = appsQuery.eq("client_id", clientScopeId);
+    } else {
+      loansQuery = loansQuery.eq("id", "00000000-0000-0000-0000-000000000000");
+      appsQuery = appsQuery.eq("id", "00000000-0000-0000-0000-000000000000");
+    }
+  }
+
+  const [{ data: loans }, { data: applications }] = await Promise.all([
+    loansQuery,
+    appsQuery,
+  ]);
+
+  const statusBadge = (status: string) => {
+    const map: Record<string, string> = {
+      draft: "bg-gray-100 text-gray-800",
+      submitted: "bg-blue-100 text-blue-800",
+      under_review: "bg-indigo-100 text-indigo-800",
+      approved: "bg-teal-100 text-teal-800",
+      disbursed: "bg-green-100 text-green-800",
+      rejected: "bg-red-100 text-red-800",
+      active: "bg-green-100 text-green-800",
+      closed: "bg-gray-100 text-gray-800",
+    };
+    return map[status] || "bg-gray-100 text-gray-700";
+  };
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <DashboardHeader userName={profile?.full_name} userRole={profile?.role} active="loans" />
+    <>
+      <DashboardHeader
+        userName={current.profile?.full_name || current.user.email}
+        userRole={role}
+        active="loans"
+      />
 
-      <main className="max-w-7xl mx-auto px-4 py-8">
-        <div className="flex items-center justify-between mb-6">
+      <main className="max-w-7xl mx-auto px-4 py-6 sm:py-8 space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold text-gray-900">
-              {role === "client"
-                ? "My Loans"
-                : role === "guarantor"
-                ? "Guaranteed Loans"
-                : "Loans"}
+              {role === "client" ? "My Loans & Applications" : "Loans & Applications"}
             </h1>
-            <p className="text-gray-500 text-sm">
-              {role === "client"
-                ? "Your loan applications and active repayment schedules"
-                : role === "guarantor"
-                ? "Applications and loans linked to your guarantee"
-                : "Applications and active loans"}
+            <p className="text-sm text-gray-500">
+              20% flat interest • 10% collateral deposit • 3% processing fee • 12 weekly
+              installments
             </p>
           </div>
-          {canCreate && (
-            <Link href="/dashboard/loans/new">
-              <Button>+ New Loan Application</Button>
+          {canCreateLoan(role) && (
+            <Link
+              href="/dashboard/loans/new"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-700 text-white text-sm font-medium hover:bg-teal-800"
+            >
+              <Plus className="w-4 h-4" />
+              New Loan Application
             </Link>
           )}
         </div>
 
-        {/* Applications */}
-        <Card className="mb-6">
+        <Card>
           <CardHeader>
             <CardTitle className="text-base">
-              Loan Applications ({applications.length})
+              Active &amp; Closed Loans ({(loans || []).length})
             </CardTitle>
           </CardHeader>
           <CardContent>
-            {applications.length === 0 ? (
-              <p className="text-sm text-gray-500 py-4">No applications yet.</p>
+            {!loans || loans.length === 0 ? (
+              <p className="text-sm text-gray-500 py-4">No loans found.</p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b text-left text-gray-500">
-                      <th className="pb-3 font-medium">Client</th>
-                      <th className="pb-3 font-medium">Amount</th>
-                      <th className="pb-3 font-medium">Weekly</th>
-                      <th className="pb-3 font-medium">Deposit</th>
-                      <th className="pb-3 font-medium">Status</th>
-                      <th className="pb-3 font-medium">Date</th>
+                      <th className="py-2 pr-4 font-medium">Client</th>
+                      <th className="py-2 pr-4 font-medium">Principal</th>
+                      <th className="py-2 pr-4 font-medium">10% Deposit</th>
+                      <th className="py-2 pr-4 font-medium">Weekly</th>
+                      <th className="py-2 pr-4 font-medium">Balance</th>
+                      <th className="py-2 pr-4 font-medium">Status</th>
+                      <th className="py-2 font-medium">Action</th>
                     </tr>
                   </thead>
-                  <tbody>
-                    {applications.map((a: any) => (
-                      <tr key={a.id} className="border-b last:border-0">
-                        <td className="py-3 font-medium text-gray-900">
-                          {a.clients?.full_name || "Client"}
-                        </td>
-                        <td className="py-3 font-medium">
-                          <Link
-                            href={`/dashboard/loans/${a.id}`}
-                            className="text-teal-700 hover:underline"
-                          >
-                            {formatCurrency(Number(a.principal))}
-                          </Link>
-                        </td>
-                        <td className="py-3">{formatCurrency(Number(a.weekly_installment))}</td>
-                        <td className="py-3 text-amber-700">
-                          {formatCurrency(Number(a.deposit_amount))}
-                        </td>
-                        <td className="py-3">
-                          <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800 capitalize">
-                            {a.status}
-                          </span>
-                        </td>
-                        <td className="py-3 text-gray-500">
-                          {new Date(a.created_at).toLocaleDateString()}
-                        </td>
-                      </tr>
-                    ))}
+                  <tbody className="divide-y">
+                    {loans.map((l) => {
+                      const c = l.clients as unknown as {
+                        id: string;
+                        full_name: string;
+                      } | null;
+                      return (
+                        <tr key={l.id} className="hover:bg-gray-50">
+                          <td className="py-3 pr-4 font-medium">
+                            {staff && c ? (
+                              <Link
+                                href={`/dashboard/clients/${c.id}`}
+                                className="text-teal-800 hover:underline font-semibold"
+                              >
+                                {c.full_name}
+                              </Link>
+                            ) : (
+                              c?.full_name || "Client"
+                            )}
+                            {l.group_id && (
+                              <span className="ml-2 px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[10px] font-semibold">
+                                GROUP
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 pr-4">
+                            {formatCurrency(Number(l.principal))}
+                          </td>
+                          <td className="py-3 pr-4 text-amber-700">
+                            {formatCurrency(Number(l.deposit_amount))}
+                          </td>
+                          <td className="py-3 pr-4">
+                            {formatCurrency(Number(l.weekly_installment))}
+                          </td>
+                          <td className="py-3 pr-4 font-semibold text-teal-700">
+                            {formatCurrency(Number(l.outstanding_balance))}
+                          </td>
+                          <td className="py-3 pr-4">
+                            <span
+                              className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium capitalize ${statusBadge(
+                                l.status
+                              )}`}
+                            >
+                              {l.status}
+                            </span>
+                          </td>
+                          <td className="py-3">
+                            <Link
+                              href={`/dashboard/loans/${l.id}`}
+                              className="text-teal-700 hover:underline text-xs font-medium"
+                            >
+                              Schedule &amp; Agreement
+                            </Link>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -131,80 +188,94 @@ export default async function LoansPage() {
           </CardContent>
         </Card>
 
-        {/* Active Loans */}
-        {role !== "guarantor" && (
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">
-                Active / Closed Loans ({loans.length})
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              {loans.length === 0 ? (
-                <p className="text-sm text-gray-500 py-4">No disbursed loans yet.</p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b text-left text-gray-500">
-                        <th className="pb-3 font-medium">Client</th>
-                        <th className="pb-3 font-medium">Principal</th>
-                        <th className="pb-3 font-medium">Weekly</th>
-                        <th className="pb-3 font-medium">Outstanding</th>
-                        <th className="pb-3 font-medium">Deposit</th>
-                        <th className="pb-3 font-medium">Status</th>
-                        <th className="pb-3 font-medium">Disbursed</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {loans.map((l: any) => (
-                        <tr key={l.id} className="border-b last:border-0">
-                          <td className="py-3 font-medium text-gray-900">
-                            {l.clients?.full_name || "Client"}
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">
+              Loan Applications ({(applications || []).length})
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            {!applications || applications.length === 0 ? (
+              <p className="text-sm text-gray-500 py-4">No applications yet.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b text-left text-gray-500">
+                      <th className="py-2 pr-4 font-medium">Client</th>
+                      <th className="py-2 pr-4 font-medium">Principal</th>
+                      <th className="py-2 pr-4 font-medium">Purpose</th>
+                      <th className="py-2 pr-4 font-medium">Guarantor</th>
+                      <th className="py-2 pr-4 font-medium">Status</th>
+                      <th className="py-2 font-medium">Next Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {applications.map((a) => {
+                      const c = a.clients as unknown as {
+                        id: string;
+                        full_name: string;
+                      } | null;
+                      const actionLabel =
+                        a.status === "draft" && canApproveLoans(role)
+                          ? "Accept / Approve"
+                          : (a.status === "submitted" || a.status === "under_review") &&
+                            canApproveLoans(role)
+                          ? "Approve / Reject"
+                          : a.status === "approved" && canDisburseLoans(role)
+                          ? "Disburse Loan"
+                          : "Open";
+
+                      return (
+                        <tr key={a.id} className="hover:bg-gray-50">
+                          <td className="py-3 pr-4 font-medium">
+                            {staff && c ? (
+                              <Link
+                                href={`/dashboard/clients/${c.id}`}
+                                className="text-teal-800 hover:underline font-semibold"
+                              >
+                                {c.full_name}
+                              </Link>
+                            ) : (
+                              c?.full_name || "Client"
+                            )}
                           </td>
-                          <td className="py-3 font-medium">
-                            <Link
-                              href={`/dashboard/loans/${l.id}`}
-                              className="text-teal-700 hover:underline"
-                            >
-                              {formatCurrency(Number(l.principal))}
-                            </Link>
+                          <td className="py-3 pr-4">
+                            {formatCurrency(Number(a.principal))}
                           </td>
-                          <td className="py-3">{formatCurrency(Number(l.weekly_installment))}</td>
-                          <td className="py-3 font-medium">
-                            {formatCurrency(Number(l.outstanding_balance))}
+                          <td className="py-3 pr-4 text-gray-600">{a.purpose}</td>
+                          <td className="py-3 pr-4 text-gray-600">
+                            {a.guarantor_name}
                           </td>
-                          <td className="py-3 text-gray-600">
-                            {formatCurrency(Number(l.deposit_amount))}
-                          </td>
-                          <td className="py-3">
+                          <td className="py-3 pr-4">
                             <span
-                              className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium capitalize ${
-                                l.status === "active"
-                                  ? "bg-green-100 text-green-800"
-                                  : l.status === "closed"
-                                  ? "bg-gray-100 text-gray-700"
-                                  : "bg-yellow-100 text-yellow-800"
-                              }`}
+                              className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium capitalize ${statusBadge(
+                                a.status
+                              )}`}
                             >
-                              {l.status}
+                              {a.status === "draft"
+                                ? "Not Submitted"
+                                : a.status.replace("_", " ")}
                             </span>
                           </td>
-                          <td className="py-3 text-gray-500">
-                            {l.disbursed_at
-                              ? new Date(l.disbursed_at).toLocaleDateString()
-                              : "—"}
+                          <td className="py-3">
+                            <Link
+                              href={`/dashboard/loans/${a.id}`}
+                              className="inline-flex px-2.5 py-1 rounded-md bg-teal-50 border border-teal-200 text-teal-800 hover:bg-teal-100 text-xs font-semibold"
+                            >
+                              {actionLabel}
+                            </Link>
                           </td>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        )}
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </CardContent>
+        </Card>
       </main>
-    </div>
+    </>
   );
 }

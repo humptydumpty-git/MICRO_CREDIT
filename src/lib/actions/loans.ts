@@ -2,9 +2,18 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
-import { calculateLoan, generateRepaymentSchedule } from "@/lib/calculations/loan";
+import {
+  calculateLoan,
+  generateRepaymentSchedule,
+  MIN_WEEKS_FOR_DEPOSIT_USE,
+  roundMoney,
+} from "@/lib/calculations/loan";
 import { loanApplicationSchema, paymentSchema } from "@/lib/validations/microcredit";
-import { canApproveLoans, canDisburse, canRecordPayments } from "@/lib/utils/roles";
+import {
+  canApproveLoans,
+  canDisburse,
+  canRecordPayments,
+} from "@/lib/utils/roles";
 import { sendMicrocreditSms } from "@/lib/sms";
 
 export async function getLoans() {
@@ -12,7 +21,7 @@ export async function getLoans() {
     const supabase = await createClient();
     const { data, error } = await supabase
       .from("loans")
-      .select("*, clients(id, full_name, phone)")
+      .select("*, clients(id, full_name, phone, email, national_id)")
       .order("created_at", { ascending: false });
 
     if (error) {
@@ -32,7 +41,7 @@ export async function getLoanApplications() {
     const supabase = await createClient();
     const { data, error } = await supabase
       .from("loan_applications")
-      .select("*, clients(id, full_name, phone)")
+      .select("*, clients(id, full_name, phone, email, national_id)")
       .order("created_at", { ascending: false });
 
     if (error) {
@@ -55,10 +64,13 @@ export async function createLoanApplication(formData: FormData): Promise<{
   const parsed = loanApplicationSchema.safeParse({
     client_id: formData.get("client_id"),
     principal: formData.get("principal"),
+    form_fee: formData.get("form_fee") || 0,
     purpose: formData.get("purpose"),
     guarantor_name: formData.get("guarantor_name"),
     guarantor_phone: formData.get("guarantor_phone"),
+    guarantor_national_id: formData.get("guarantor_national_id") || "",
     guarantor_relationship: formData.get("guarantor_relationship"),
+    initial_status: formData.get("initial_status") || "submitted",
   });
 
   if (!parsed.success) {
@@ -68,8 +80,10 @@ export async function createLoanApplication(formData: FormData): Promise<{
     };
   }
 
-  // Always recalculate on the server
-  const calc = calculateLoan({ principal: parsed.data.principal });
+  const calc = calculateLoan({
+    principal: parsed.data.principal,
+    formFee: parsed.data.form_fee,
+  });
 
   try {
     const supabase = await createClient();
@@ -83,12 +97,75 @@ export async function createLoanApplication(formData: FormData): Promise<{
 
     const { data: client } = await supabase
       .from("clients")
-      .select("id, full_name, phone")
+      .select("id, full_name, phone, national_id")
       .eq("id", parsed.data.client_id)
       .single();
 
     if (!client) {
       return { success: false, message: "Selected client was not found." };
+    }
+
+    // Rule 1: Client cannot have another open application or active loan
+    const [{ data: existingOpenApps }, { data: existingActiveLoans }] =
+      await Promise.all([
+        supabase
+          .from("loan_applications")
+          .select("id, status")
+          .eq("client_id", client.id)
+          .in("status", ["draft", "submitted", "under_review", "approved"]),
+        supabase
+          .from("loans")
+          .select("id, status")
+          .eq("client_id", client.id)
+          .eq("status", "active"),
+      ]);
+
+    if (
+      (existingOpenApps && existingOpenApps.length > 0) ||
+      (existingActiveLoans && existingActiveLoans.length > 0)
+    ) {
+      return {
+        success: false,
+        message:
+          "This client already has an active loan or pending loan application and cannot apply again yet.",
+      };
+    }
+
+    // Rule 2: A guarantor cannot take a loan while the guaranteed client still has an active/pending loan
+    const guarantorChecks: string[] = [];
+    if (client.phone) guarantorChecks.push(`guarantor_phone.eq.${client.phone}`);
+    if (client.national_id)
+      guarantorChecks.push(`guarantor_national_id.eq.${client.national_id}`);
+
+    if (guarantorChecks.length > 0) {
+      const { data: guaranteedApps } = await supabase
+        .from("loan_applications")
+        .select("id, client_id, status")
+        .or(guarantorChecks.join(","));
+
+      if (guaranteedApps && guaranteedApps.length > 0) {
+        const guaranteedAppIds = guaranteedApps.map((a) => a.id);
+        const { data: unpaidGuaranteedLoans } = await supabase
+          .from("loans")
+          .select("id")
+          .in("application_id", guaranteedAppIds)
+          .eq("status", "active");
+
+        const hasPendingGuaranteedApp = guaranteedApps.some((a) =>
+          ["draft", "submitted", "under_review", "approved"].includes(a.status)
+        );
+
+        if (
+          hasPendingGuaranteedApp ||
+          (unpaidGuaranteedLoans && unpaidGuaranteedLoans.length > 0)
+        ) {
+          return {
+            success: false,
+            message:
+              "This client is currently guaranteeing an active or pending loan. They only qualify after that loan is fully paid off.",
+          };
+        }
+      }
     }
 
     const { data: inserted, error } = await supabase
@@ -99,35 +176,46 @@ export async function createLoanApplication(formData: FormData): Promise<{
         interest_rate: calc.interestRatePercent,
         tenure_weeks: calc.tenureWeeks,
         deposit_amount: calc.depositAmount,
+        processing_fee: calc.processingFee,
+        form_fee: calc.formFee,
         total_repayable: calc.totalRepayable,
         weekly_installment: calc.weeklyInstallment,
         purpose: parsed.data.purpose,
         guarantor_name: parsed.data.guarantor_name,
         guarantor_phone: parsed.data.guarantor_phone,
+        guarantor_national_id: parsed.data.guarantor_national_id || null,
         guarantor_relationship: parsed.data.guarantor_relationship,
-        status: "submitted",
+        status: parsed.data.initial_status,
         created_by: user.id,
       })
       .select("id")
       .single();
 
     if (error || !inserted) {
-      return { success: false, message: error?.message || "Failed to submit loan application" };
+      return {
+        success: false,
+        message: error?.message || "Failed to submit loan application",
+      };
     }
 
     await supabase.from("audit_logs").insert({
       user_id: user.id,
-      action: "loan_application_submitted",
+      action:
+        parsed.data.initial_status === "draft"
+          ? "loan_application_drafted"
+          : "loan_application_submitted",
       entity_type: "loan_application",
       entity_id: inserted.id,
       details: {
         client_id: parsed.data.client_id,
         principal: calc.principal,
+        processing_fee: calc.processingFee,
+        form_fee: calc.formFee,
         weekly_installment: calc.weeklyInstallment,
       },
     });
 
-    if (client.phone) {
+    if (parsed.data.initial_status === "submitted" && client.phone) {
       try {
         await sendMicrocreditSms(client.phone, "loan_applied", {
           name: client.full_name,
@@ -144,9 +232,60 @@ export async function createLoanApplication(formData: FormData): Promise<{
 
     return {
       success: true,
-      message: "Loan application submitted successfully.",
+      message:
+        parsed.data.initial_status === "draft"
+          ? "Loan application saved as draft (not submitted)."
+          : "Loan application submitted successfully.",
       applicationId: inserted.id,
     };
+  } catch (err) {
+    return {
+      success: false,
+      message: err instanceof Error ? err.message : "Failed to submit application",
+    };
+  }
+}
+
+export async function submitDraftApplication(
+  applicationId: string
+): Promise<{ success: boolean; message: string }> {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return { success: false, message: "Authentication required." };
+
+    const { data: app } = await supabase
+      .from("loan_applications")
+      .select("id, status, principal, clients(full_name, phone)")
+      .eq("id", applicationId)
+      .single();
+
+    if (!app) return { success: false, message: "Application not found." };
+    if (!["draft", "returned"].includes(app.status)) {
+      return { success: false, message: "Only draft/returned applications can be submitted." };
+    }
+
+    const { error } = await supabase
+      .from("loan_applications")
+      .update({ status: "submitted" })
+      .eq("id", applicationId);
+
+    if (error) return { success: false, message: error.message };
+
+    await supabase.from("audit_logs").insert({
+      user_id: user.id,
+      action: "loan_application_submitted",
+      entity_type: "loan_application",
+      entity_id: applicationId,
+      details: {},
+    });
+
+    revalidatePath(`/dashboard/loans/${applicationId}`);
+    revalidatePath("/dashboard/loans");
+    revalidatePath("/dashboard");
+    return { success: true, message: "Application accepted & submitted for review." };
   } catch (err) {
     return {
       success: false,
@@ -186,6 +325,9 @@ export async function approveLoanApplication(
     if (app.status === "disbursed") {
       return { success: false, message: "Application has already been disbursed." };
     }
+    if (app.status === "rejected") {
+      return { success: false, message: "Rejected applications cannot be approved." };
+    }
 
     const { error } = await supabase
       .from("loan_applications")
@@ -217,7 +359,8 @@ export async function approveLoanApplication(
 
     revalidatePath(`/dashboard/loans/${applicationId}`);
     revalidatePath("/dashboard/loans");
-    return { success: true, message: "Loan application approved." };
+    revalidatePath("/dashboard");
+    return { success: true, message: "Loan application approved and ready for disbursement." };
   } catch (err) {
     return {
       success: false,
@@ -226,8 +369,13 @@ export async function approveLoanApplication(
   }
 }
 
+/**
+ * Rule: An approved loan that has NOT been disbursed can still be rejected.
+ * Once disbursed (or if a loan row exists), rejection is strictly blocked.
+ */
 export async function rejectLoanApplication(
-  applicationId: string
+  applicationId: string,
+  reason?: string
 ): Promise<{ success: boolean; message: string }> {
   try {
     const supabase = await createClient();
@@ -247,17 +395,33 @@ export async function rejectLoanApplication(
       return { success: false, message: "You do not have permission to reject loans." };
     }
 
-    const { data: app } = await supabase
-      .from("loan_applications")
-      .select("*, clients(full_name, phone)")
-      .eq("id", applicationId)
-      .single();
+    const [{ data: app }, { data: existingLoan }] = await Promise.all([
+      supabase
+        .from("loan_applications")
+        .select("*, clients(full_name, phone)")
+        .eq("id", applicationId)
+        .single(),
+      supabase
+        .from("loans")
+        .select("id")
+        .eq("application_id", applicationId)
+        .limit(1),
+    ]);
 
     if (!app) return { success: false, message: "Application not found." };
+    if (app.status === "disbursed" || (existingLoan && existingLoan.length > 0)) {
+      return {
+        success: false,
+        message: "Disbursed loans cannot be rejected once funds have been disbursed.",
+      };
+    }
 
     const { error } = await supabase
       .from("loan_applications")
-      .update({ status: "rejected" })
+      .update({
+        status: "rejected",
+        rejection_reason: reason?.trim() || "Rejected prior to disbursement",
+      })
       .eq("id", applicationId);
 
     if (error) return { success: false, message: error.message };
@@ -267,7 +431,7 @@ export async function rejectLoanApplication(
       action: "loan_application_rejected",
       entity_type: "loan_application",
       entity_id: applicationId,
-      details: {},
+      details: { previous_status: app.status, reason: reason || null },
     });
 
     const clientInfo = app.clients as { full_name?: string; phone?: string } | null;
@@ -284,6 +448,7 @@ export async function rejectLoanApplication(
 
     revalidatePath(`/dashboard/loans/${applicationId}`);
     revalidatePath("/dashboard/loans");
+    revalidatePath("/dashboard");
     return { success: true, message: "Loan application rejected." };
   } catch (err) {
     return {
@@ -317,30 +482,50 @@ export async function disburseLoan(
 
     const { data: app } = await supabase
       .from("loan_applications")
-      .select("*, clients(id, full_name, phone)")
+      .select("*, clients(id, full_name, phone, national_id, assigned_officer_id)")
       .eq("id", applicationId)
       .single();
 
     if (!app) return { success: false, message: "Application not found." };
+    if (app.status === "disbursed") {
+      return { success: false, message: "Application has already been disbursed." };
+    }
     if (app.status !== "approved") {
-      return { success: false, message: "Application must be approved before disbursement." };
+      return {
+        success: false,
+        message: "Application must be approved before disbursement.",
+      };
     }
 
-    // Re-calculate on server
-    const calc = calculateLoan({ principal: Number(app.principal) });
+    const calc = calculateLoan({
+      principal: Number(app.principal),
+      formFee: Number(app.form_fee || 0),
+    });
     const nowIso = new Date().toISOString();
+    const clientInfo = app.clients as {
+      id: string;
+      full_name?: string;
+      phone?: string;
+      national_id?: string;
+      assigned_officer_id?: string | null;
+    } | null;
 
     const { data: loan, error: loanError } = await supabase
       .from("loans")
       .insert({
         application_id: app.id,
         client_id: app.client_id,
+        group_id: app.group_id || null,
+        assigned_officer_id: clientInfo?.assigned_officer_id || user.id,
         principal: calc.principal,
         interest_amount: calc.interestAmount,
         deposit_amount: calc.depositAmount,
+        processing_fee: calc.processingFee,
+        form_fee: calc.formFee,
         total_repayable: calc.totalRepayable,
         weekly_installment: calc.weeklyInstallment,
         outstanding_balance: calc.totalRepayable,
+        deposit_status: "held",
         status: "active",
         disbursed_at: nowIso,
       })
@@ -348,10 +533,12 @@ export async function disburseLoan(
       .single();
 
     if (loanError || !loan) {
-      return { success: false, message: loanError?.message || "Failed to create loan record." };
+      return {
+        success: false,
+        message: loanError?.message || "Failed to create loan record.",
+      };
     }
 
-    // Create 12-week repayment schedule
     const scheduleRows = generateRepaymentSchedule(calc.principal).map((row) => ({
       ...row,
       loan_id: loan.id,
@@ -362,11 +549,13 @@ export async function disburseLoan(
       .insert(scheduleRows);
 
     if (schedError) {
-      return { success: false, message: `Loan created, schedule failed: ${schedError.message}` };
+      return {
+        success: false,
+        message: `Loan created, schedule failed: ${schedError.message}`,
+      };
     }
 
-    // Record 10% deposit + principal disbursement transactions
-    await supabase.from("transactions").insert([
+    const txns: Array<Record<string, unknown>> = [
       {
         loan_id: loan.id,
         client_id: app.client_id,
@@ -380,6 +569,16 @@ export async function disburseLoan(
       {
         loan_id: loan.id,
         client_id: app.client_id,
+        type: "processing_fee",
+        amount: calc.processingFee,
+        payment_method: paymentMethod,
+        reference: `PROC-${loan.id.slice(0, 8).toUpperCase()}`,
+        notes: "3% loan processing fee collected at disbursement",
+        recorded_by: user.id,
+      },
+      {
+        loan_id: loan.id,
+        client_id: app.client_id,
         type: "disbursement",
         amount: calc.principal,
         payment_method: paymentMethod,
@@ -387,7 +586,39 @@ export async function disburseLoan(
         notes: "Full loan principal disbursed",
         recorded_by: user.id,
       },
-    ]);
+    ];
+
+    if (calc.formFee > 0) {
+      txns.push({
+        loan_id: loan.id,
+        client_id: app.client_id,
+        type: "form_fee",
+        amount: calc.formFee,
+        payment_method: paymentMethod,
+        reference: `FORM-${loan.id.slice(0, 8).toUpperCase()}`,
+        notes: "Loan application form fee",
+        recorded_by: user.id,
+      });
+    }
+
+    await supabase.from("transactions").insert(txns);
+
+    const agreementText = [
+      `HUMP CREDIT MICROFINANCE LOAN AGREEMENT`,
+      `Borrower: ${clientInfo?.full_name || "Client"} (Ghana Card: ${clientInfo?.national_id || "N/A"})`,
+      `Principal: GHS ${calc.principal.toFixed(2)} | Flat Interest (20%): GHS ${calc.interestAmount.toFixed(2)}`,
+      `Processing Fee (3%): GHS ${calc.processingFee.toFixed(2)} | Collateral Deposit (10%): GHS ${calc.depositAmount.toFixed(2)}`,
+      `Total Repayable: GHS ${calc.totalRepayable.toFixed(2)} over 12 weekly installments of GHS ${calc.weeklyInstallment.toFixed(2)}`,
+      `Guarantor: ${app.guarantor_name || "Group Guarantee"} (${app.guarantor_phone || "N/A"})`,
+      `Terms: Held 10% deposit may only be applied toward repayment after 4 completed weekly installments.`,
+    ].join("\n");
+
+    await supabase.from("loan_agreements").insert({
+      loan_id: loan.id,
+      client_id: app.client_id,
+      agreement_text: agreementText,
+      status: "pending",
+    });
 
     await supabase
       .from("loan_applications")
@@ -403,10 +634,11 @@ export async function disburseLoan(
         application_id: applicationId,
         principal: calc.principal,
         deposit_amount: calc.depositAmount,
+        processing_fee: calc.processingFee,
+        form_fee: calc.formFee,
       },
     });
 
-    const clientInfo = app.clients as { full_name?: string; phone?: string } | null;
     if (clientInfo?.phone) {
       try {
         await sendMicrocreditSms(clientInfo.phone, "loan_disbursed", {
@@ -423,17 +655,67 @@ export async function disburseLoan(
     revalidatePath(`/dashboard/loans/${loan.id}`);
     revalidatePath("/dashboard/loans");
     revalidatePath("/dashboard/repayments");
+    revalidatePath("/dashboard/accounting");
     revalidatePath("/dashboard");
 
     return {
       success: true,
-      message: "10% deposit collected and loan disbursed with 12-week schedule.",
+      message:
+        "10% deposit + 3% processing fee collected, loan disbursed, and 12-week schedule created.",
       loanId: loan.id,
     };
   } catch (err) {
     return {
       success: false,
       message: err instanceof Error ? err.message : "Disbursement failed",
+    };
+  }
+}
+
+export async function signLoanAgreement(
+  loanId: string
+): Promise<{ success: boolean; message: string }> {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return { success: false, message: "Authentication required." };
+
+    const { data: agreement } = await supabase
+      .from("loan_agreements")
+      .select("*")
+      .eq("loan_id", loanId)
+      .single();
+
+    if (!agreement) {
+      return { success: false, message: "Loan agreement record not found." };
+    }
+
+    const { error } = await supabase
+      .from("loan_agreements")
+      .update({
+        status: "signed",
+        signed_at: new Date().toISOString(),
+      })
+      .eq("id", agreement.id);
+
+    if (error) return { success: false, message: error.message };
+
+    await supabase.from("audit_logs").insert({
+      user_id: user.id,
+      action: "loan_agreement_signed",
+      entity_type: "loan",
+      entity_id: loanId,
+      details: { agreement_id: agreement.id },
+    });
+
+    revalidatePath(`/dashboard/loans/${loanId}`);
+    return { success: true, message: "Loan agreement digitally signed." };
+  } catch (err) {
+    return {
+      success: false,
+      message: err instanceof Error ? err.message : "Failed to sign agreement",
     };
   }
 }
@@ -487,16 +769,12 @@ export async function recordPayment(formData: FormData): Promise<{
     }
 
     const currentOutstanding = Number(loan.outstanding_balance);
-    const paymentAmount = Math.min(
-      Math.round((parsed.data.amount + Number.EPSILON) * 100) / 100,
-      currentOutstanding
-    );
+    const paymentAmount = Math.min(roundMoney(parsed.data.amount), currentOutstanding);
 
     if (paymentAmount <= 0) {
       return { success: false, message: "Loan already has zero outstanding balance." };
     }
 
-    // Allocate payment across unpaid repayment schedules
     const { data: schedules } = await supabase
       .from("repayment_schedules")
       .select("*")
@@ -511,11 +789,11 @@ export async function recordPayment(formData: FormData): Promise<{
       if (remaining <= 0) break;
       const due = Number(sched.amount_due);
       const alreadyPaid = Number(sched.amount_paid || 0);
-      const needed = Math.max(0, Math.round((due - alreadyPaid + Number.EPSILON) * 100) / 100);
+      const needed = Math.max(0, roundMoney(due - alreadyPaid));
       if (needed <= 0) continue;
 
       const apply = Math.min(remaining, needed);
-      const newPaid = Math.round((alreadyPaid + apply + Number.EPSILON) * 100) / 100;
+      const newPaid = roundMoney(alreadyPaid + apply);
       const newStatus = newPaid >= due ? "paid" : "partial";
 
       await supabase
@@ -527,13 +805,10 @@ export async function recordPayment(formData: FormData): Promise<{
         })
         .eq("id", sched.id);
 
-      remaining = Math.round((remaining - apply + Number.EPSILON) * 100) / 100;
+      remaining = roundMoney(remaining - apply);
     }
 
-    const newOutstanding = Math.max(
-      0,
-      Math.round((currentOutstanding - paymentAmount + Number.EPSILON) * 100) / 100
-    );
+    const newOutstanding = Math.max(0, roundMoney(currentOutstanding - paymentAmount));
     const newLoanStatus = newOutstanding <= 0 ? "closed" : "active";
 
     await supabase
@@ -544,8 +819,7 @@ export async function recordPayment(formData: FormData): Promise<{
       })
       .eq("id", loan.id);
 
-    const ref =
-      parsed.data.reference || `PAY-${Date.now().toString().slice(-6)}`;
+    const ref = parsed.data.reference || `PAY-${Date.now().toString().slice(-6)}`;
 
     await supabase.from("transactions").insert({
       loan_id: loan.id,
@@ -592,6 +866,7 @@ export async function recordPayment(formData: FormData): Promise<{
     revalidatePath(`/dashboard/loans/${loan.id}`);
     revalidatePath("/dashboard/loans");
     revalidatePath("/dashboard/repayments");
+    revalidatePath("/dashboard/accounting");
     revalidatePath("/dashboard");
 
     return {
@@ -605,6 +880,315 @@ export async function recordPayment(formData: FormData): Promise<{
     return {
       success: false,
       message: err instanceof Error ? err.message : "Failed to record payment",
+    };
+  }
+}
+
+/**
+ * Rule: Client can opt for staff to use their 10% held deposit to pay off loan
+ * ONLY after completing the first 4 weekly repayments (paidWeeks >= 4).
+ */
+export async function applyHeldDepositToLoan(
+  loanId: string
+): Promise<{ success: boolean; message: string }> {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return { success: false, message: "Authentication required." };
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
+      .single();
+
+    if (!canRecordPayments(profile?.role)) {
+      return { success: false, message: "Insufficient permissions." };
+    }
+
+    const { data: loan } = await supabase
+      .from("loans")
+      .select("*, clients(full_name, phone)")
+      .eq("id", loanId)
+      .single();
+
+    if (!loan) return { success: false, message: "Loan not found." };
+    if (loan.status !== "active") {
+      return { success: false, message: "Deposit can only be applied to an active loan." };
+    }
+    if ((loan.deposit_status || "held") !== "held") {
+      return {
+        success: false,
+        message: `Deposit has already been ${loan.deposit_status}.`,
+      };
+    }
+
+    const { data: allSchedules } = await supabase
+      .from("repayment_schedules")
+      .select("*")
+      .eq("loan_id", loan.id)
+      .order("week_number", { ascending: true });
+
+    const paidCount = (allSchedules || []).filter((s) => s.status === "paid").length;
+    if (paidCount < MIN_WEEKS_FOR_DEPOSIT_USE) {
+      return {
+        success: false,
+        message: `Held deposit can only be applied after the first ${MIN_WEEKS_FOR_DEPOSIT_USE} weekly repayments are completed (currently ${paidCount}/${MIN_WEEKS_FOR_DEPOSIT_USE} paid).`,
+      };
+    }
+
+    const depositAmount = Number(loan.deposit_amount);
+    const currentOutstanding = Number(loan.outstanding_balance);
+    const appliedAmount = Math.min(depositAmount, currentOutstanding);
+    const nowIso = new Date().toISOString();
+
+    let remaining = appliedAmount;
+    for (const sched of (allSchedules || []).filter((s) => s.status !== "paid")) {
+      if (remaining <= 0) break;
+      const due = Number(sched.amount_due);
+      const alreadyPaid = Number(sched.amount_paid || 0);
+      const needed = Math.max(0, roundMoney(due - alreadyPaid));
+      if (needed <= 0) continue;
+
+      const apply = Math.min(remaining, needed);
+      const newPaid = roundMoney(alreadyPaid + apply);
+      const newStatus = newPaid >= due ? "paid" : "partial";
+
+      await supabase
+        .from("repayment_schedules")
+        .update({
+          amount_paid: newPaid,
+          status: newStatus,
+          paid_at: newStatus === "paid" ? nowIso : sched.paid_at,
+        })
+        .eq("id", sched.id);
+
+      remaining = roundMoney(remaining - apply);
+    }
+
+    const newOutstanding = Math.max(0, roundMoney(currentOutstanding - appliedAmount));
+    const newLoanStatus = newOutstanding <= 0 ? "closed" : "active";
+
+    await supabase
+      .from("loans")
+      .update({
+        outstanding_balance: newOutstanding,
+        status: newLoanStatus,
+        deposit_status: "applied",
+        deposit_settled_at: nowIso,
+      })
+      .eq("id", loan.id);
+
+    await supabase.from("transactions").insert({
+      loan_id: loan.id,
+      client_id: loan.client_id,
+      type: "deposit_applied",
+      amount: appliedAmount,
+      payment_method: "deposit_offset",
+      reference: `DEPOFF-${loan.id.slice(0, 8).toUpperCase()}`,
+      notes: `Held 10% collateral applied to balance after ${paidCount} paid weeks`,
+      recorded_by: user.id,
+    });
+
+    await supabase.from("audit_logs").insert({
+      user_id: user.id,
+      action: "held_deposit_applied",
+      entity_type: "loan",
+      entity_id: loan.id,
+      details: { applied_amount: appliedAmount, paid_weeks: paidCount, new_outstanding: newOutstanding },
+    });
+
+    revalidatePath(`/dashboard/loans/${loan.id}`);
+    revalidatePath("/dashboard/loans");
+    revalidatePath("/dashboard/repayments");
+    revalidatePath("/dashboard/accounting");
+    revalidatePath("/dashboard");
+
+    return {
+      success: true,
+      message: `Applied GHS ${appliedAmount.toFixed(2)} held deposit toward balance.`,
+    };
+  } catch (err) {
+    return {
+      success: false,
+      message: err instanceof Error ? err.message : "Failed to apply deposit",
+    };
+  }
+}
+
+export async function refundHeldDeposit(
+  loanId: string,
+  paymentMethod = "cash"
+): Promise<{ success: boolean; message: string }> {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return { success: false, message: "Authentication required." };
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
+      .single();
+
+    if (!canDisburse(profile?.role)) {
+      return { success: false, message: "Insufficient permissions to refund deposits." };
+    }
+
+    const { data: loan } = await supabase
+      .from("loans")
+      .select("*, clients(full_name, phone)")
+      .eq("id", loanId)
+      .single();
+
+    if (!loan) return { success: false, message: "Loan not found." };
+    if (loan.status !== "closed") {
+      return {
+        success: false,
+        message: "Deposit can only be refunded after the loan is fully closed.",
+      };
+    }
+    if ((loan.deposit_status || "held") !== "held") {
+      return {
+        success: false,
+        message: `Deposit has already been ${loan.deposit_status}.`,
+      };
+    }
+
+    const refundAmount = Number(loan.deposit_amount);
+    const nowIso = new Date().toISOString();
+
+    await supabase
+      .from("loans")
+      .update({
+        deposit_status: "refunded",
+        deposit_settled_at: nowIso,
+      })
+      .eq("id", loan.id);
+
+    const ref = `REF-${loan.id.slice(0, 8).toUpperCase()}`;
+    await supabase.from("transactions").insert({
+      loan_id: loan.id,
+      client_id: loan.client_id,
+      type: "refund",
+      amount: refundAmount,
+      payment_method: paymentMethod,
+      reference: ref,
+      notes: "10% collateral deposit refunded after full settlement",
+      recorded_by: user.id,
+    });
+
+    await supabase.from("audit_logs").insert({
+      user_id: user.id,
+      action: "deposit_refunded",
+      entity_type: "loan",
+      entity_id: loan.id,
+      details: { amount: refundAmount, payment_method: paymentMethod },
+    });
+
+    const clientInfo = loan.clients as { full_name?: string; phone?: string } | null;
+    if (clientInfo?.phone) {
+      try {
+        await sendMicrocreditSms(clientInfo.phone, "transaction_alert", {
+          name: clientInfo.full_name || "Customer",
+          type: "deposit refund",
+          amount: refundAmount,
+          balance: 0,
+          reference: ref,
+        });
+      } catch (smsErr) {
+        console.warn("[SMS refund skipped]:", smsErr);
+      }
+    }
+
+    revalidatePath(`/dashboard/loans/${loan.id}`);
+    revalidatePath("/dashboard/loans");
+    revalidatePath("/dashboard/accounting");
+    revalidatePath("/dashboard/reports");
+    return {
+      success: true,
+      message: `Deposit of GHS ${refundAmount.toFixed(2)} refunded to client.`,
+    };
+  } catch (err) {
+    return {
+      success: false,
+      message: err instanceof Error ? err.message : "Failed to refund deposit",
+    };
+  }
+}
+
+export async function sendRepaymentReminderSms(
+  scheduleId: string,
+  isOverdue: boolean
+): Promise<{ success: boolean; message: string }> {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return { success: false, message: "Authentication required." };
+
+    const { data: sched } = await supabase
+      .from("repayment_schedules")
+      .select("*, loans(id, application_id, clients(full_name, phone))")
+      .eq("id", scheduleId)
+      .single();
+
+    if (!sched) return { success: false, message: "Installment not found." };
+
+    const loan = sched.loans as any;
+    const client = loan?.clients;
+    if (!client?.phone) {
+      return { success: false, message: "Client has no phone number on file." };
+    }
+
+    const amountRemaining = Math.max(
+      0,
+      Number(sched.amount_due) - Number(sched.amount_paid || 0)
+    );
+
+    const recipients = [client.phone];
+    if (isOverdue && loan?.application_id) {
+      const { data: app } = await supabase
+        .from("loan_applications")
+        .select("guarantor_phone")
+        .eq("id", loan.application_id)
+        .single();
+      if (app?.guarantor_phone) {
+        recipients.push(app.guarantor_phone);
+      }
+    }
+
+    await sendMicrocreditSms(
+      recipients,
+      isOverdue ? "repayment_overdue" : "repayment_reminder",
+      {
+        name: client.full_name || "Customer",
+        amount: amountRemaining,
+        due_date: sched.due_date,
+      }
+    );
+
+    await supabase.from("audit_logs").insert({
+      user_id: user.id,
+      action: isOverdue ? "overdue_sms_sent" : "reminder_sms_sent",
+      entity_type: "repayment_schedule",
+      entity_id: scheduleId,
+      details: { recipients, amount: amountRemaining },
+    });
+
+    return {
+      success: true,
+      message: `SMS sent to ${recipients.join(", ")}.`,
+    };
+  } catch (err) {
+    return {
+      success: false,
+      message: err instanceof Error ? err.message : "Failed to send SMS reminder",
     };
   }
 }

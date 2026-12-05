@@ -1,10 +1,28 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import { PwaInstaller } from "@/components/pwa/PwaInstaller";
 
 export const metadata: Metadata = {
-  title: "Microcredit Loan System",
+  title: "Hump Credit — Microcredit Loan Management System",
   description:
-    "Secure microcredit loan management system — weekly repayments, 20% flat interest, 10% deposit",
+    "Developed by Hump Credit — Secure microcredit loan management, group lending, KYC, and weekly collections.",
+  manifest: "/manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "default",
+    title: "Hump Credit",
+  },
+  icons: {
+    icon: "/icons/icon-192.png",
+    apple: "/icons/icon-192.png",
+  },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 5,
+  themeColor: "#0f766e",
 };
 
 export default function RootLayout({
@@ -14,7 +32,10 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body className="font-sans antialiased">{children}</body>
+      <body className="font-sans antialiased min-h-screen flex flex-col bg-gray-50">
+        {children}
+        <PwaInstaller />
+      </body>
     </html>
   );
 }
