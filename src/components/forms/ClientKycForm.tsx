@@ -6,6 +6,7 @@ import { createClientRecord } from "@/lib/actions/clients";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { GhanaCardInput } from "@/components/ui/ghana-card-input";
 import { Label } from "@/components/ui/label";
 
 interface OfficerOption {
@@ -22,7 +23,6 @@ interface Props {
 
 export function ClientKycForm({ officers = [], canAssignOfficer = false }: Props) {
   const router = useRouter();
-  const [nationalId, setNationalId] = useState("");
   const [phone, setPhone] = useState("");
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<{
@@ -63,7 +63,7 @@ export function ClientKycForm({ officers = [], canAssignOfficer = false }: Props
                 required
               />
               <p className="text-[11px] text-gray-500">
-                Also used for Client Portal login. Must be unique across all clients.
+                Used for Client Portal login once their loan is approved and disbursed.
               </p>
             </div>
 
@@ -81,26 +81,11 @@ export function ClientKycForm({ officers = [], canAssignOfficer = false }: Props
               />
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 sm:col-span-2">
               <Label htmlFor="national_id">
-                Ghana Card / ID Number (Numbers Only, Unique) *
+                Ghana Card Number (Unique — GHA-000000000-0) *
               </Label>
-              <Input
-                id="national_id"
-                name="national_id"
-                type="text"
-                inputMode="numeric"
-                pattern="[0-9]{6,20}"
-                value={nationalId}
-                onChange={(e) =>
-                  setNationalId(e.target.value.replace(/[^0-9]/g, ""))
-                }
-                placeholder="Digits only e.g. 1234567890"
-                required
-              />
-              <p className="text-[11px] text-gray-500">
-                Digits only (no letters or hyphens). Serves as the client&apos;s portal password.
-              </p>
+              <GhanaCardInput id="national_id" name="national_id" required />
             </div>
 
             <div className="space-y-1.5">
@@ -149,7 +134,7 @@ export function ClientKycForm({ officers = [], canAssignOfficer = false }: Props
             </div>
 
             {canAssignOfficer && officers.length > 0 && (
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 sm:col-span-2">
                 <Label htmlFor="assigned_officer_id">Assign to Staff Officer</Label>
                 <select
                   id="assigned_officer_id"
@@ -191,7 +176,7 @@ export function ClientKycForm({ officers = [], canAssignOfficer = false }: Props
           )}
 
           <Button type="submit" disabled={loading} className="w-full sm:w-auto min-h-[44px]">
-            {loading ? "Saving client..." : "Register Client & Provision Portal"}
+            {loading ? "Saving client..." : "Register Client"}
           </Button>
         </form>
       </CardContent>

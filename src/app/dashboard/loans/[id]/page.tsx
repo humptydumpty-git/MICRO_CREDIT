@@ -219,6 +219,22 @@ export default async function LoanOrApplicationDetailPage({
             </Card>
           </div>
 
+          {loan.has_collateral && (
+            <div className="rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-3 text-sm">
+              <span className="font-semibold text-teal-900">Pledged Collateral: </span>
+              {loan.collateral_type === "cash" ? (
+                <span className="text-teal-800">
+                  Cash Collateral —{" "}
+                  <strong>{formatCurrency(Number(loan.collateral_cash_amount || 0))}</strong>
+                </span>
+              ) : (
+                <span className="text-teal-800">
+                  {loan.collateral_description || "Asset collateral recorded"}
+                </span>
+              )}
+            </div>
+          )}
+
           <div className="grid lg:grid-cols-3 gap-6">
             <div className="lg:col-span-2 space-y-6">
               <Card>
@@ -463,6 +479,23 @@ export default async function LoanOrApplicationDetailPage({
             <div>
               <span className="text-gray-500 text-xs block">Purpose</span>
               <span className="font-medium">{app.purpose}</span>
+            </div>
+            <div className="sm:col-span-2">
+              <span className="text-gray-500 text-xs block">Collateral Declared</span>
+              {app.has_collateral ? (
+                app.collateral_type === "cash" ? (
+                  <span className="font-medium text-teal-800">
+                    Yes — Cash Collateral:{" "}
+                    {formatCurrency(Number(app.collateral_cash_amount || 0))}
+                  </span>
+                ) : (
+                  <span className="font-medium text-teal-800">
+                    Yes — Asset: {app.collateral_description || "Provided"}
+                  </span>
+                )
+              ) : (
+                <span className="text-gray-600">No collateral declared</span>
+              )}
             </div>
             {app.rejection_reason && (
               <div className="sm:col-span-2 rounded-lg bg-red-50 border border-red-200 p-3 text-red-700 text-xs">

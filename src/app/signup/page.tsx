@@ -12,8 +12,9 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
-import { SiteFooter } from "@/components/layout/SiteFooter";
+import { HumpLogoMark, SiteFooter } from "@/components/layout/SiteFooter";
 
 export default function SignupPage() {
   const [error, setError] = useState<string | null>(null);
@@ -42,19 +43,18 @@ export default function SignupPage() {
         <div className="w-full max-w-md space-y-5">
           <div className="text-center">
             <Link href="/" className="inline-flex items-center gap-2">
-              <div className="w-10 h-10 rounded-lg bg-teal-700 flex items-center justify-center text-white font-bold text-xl">
-                H
-              </div>
+              <HumpLogoMark className="w-10 h-10" />
               <span className="font-bold text-xl text-teal-950">Hump Credit</span>
             </Link>
           </div>
 
           <Card>
             <CardHeader>
-              <CardTitle>Create Staff Account</CardTitle>
+              <CardTitle>Staff Registration</CardTitle>
               <CardDescription>
-                Register a staff profile. Clients sign in via the Client Portal after KYC
-                registration.
+                For Hump Credit staff only. Clients cannot create their own accounts — a
+                Loan Officer registers them and their login activates once their loan is
+                disbursed.
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -89,7 +89,7 @@ export default function SignupPage() {
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="role">Role</Label>
+                  <Label htmlFor="role">Staff Role</Label>
                   <select
                     id="role"
                     name="role"
@@ -104,10 +104,9 @@ export default function SignupPage() {
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="password">Password</Label>
-                  <Input
+                  <PasswordInput
                     id="password"
                     name="password"
-                    type="password"
                     minLength={6}
                     placeholder="Minimum 6 characters"
                     required
@@ -127,7 +126,7 @@ export default function SignupPage() {
                 )}
 
                 <Button type="submit" className="w-full min-h-[44px]" disabled={loading}>
-                  {loading ? "Creating account..." : "Create Account"}
+                  {loading ? "Creating account..." : "Create Staff Account"}
                 </Button>
               </form>
 

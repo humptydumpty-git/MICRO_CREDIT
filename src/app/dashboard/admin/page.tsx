@@ -1,12 +1,12 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentUser } from "@/lib/actions/auth";
-import { updateUserRole } from "@/lib/actions/admin";
-import { assignUserBranch, getBranches } from "@/lib/actions/branches";
-import { canManageUsers, getRoleDefinition, normalizeRole } from "@/lib/utils/roles";
+import { getBranches } from "@/lib/actions/branches";
+import { canManageUsers, normalizeRole } from "@/lib/utils/roles";
 import { DashboardHeader } from "@/components/layout/DashboardHeader";
 import { CreateStaffForm } from "@/components/admin/CreateStaffForm";
 import { BranchManagerCard } from "@/components/admin/BranchManagerCard";
+import { UserManagementRow } from "@/components/admin/UserManagementRow";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 export default async function AdminPage() {
@@ -33,19 +33,6 @@ export default async function AdminPage() {
 
   const staffManagers = (profiles || []).filter((p) => p.role !== "client");
 
-  async function changeRoleBranchAction(formData: FormData) {
-    "use server";
-    const userId = String(formData.get("user_id") || "");
-    const nextRole = String(formData.get("role") || "");
-    const nextBranch = String(formData.get("branch_id") || "");
-    if (userId && nextRole) {
-      await updateUserRole(userId, nextRole);
-    }
-    if (userId) {
-      await assignUserBranch(userId, nextBranch);
-    }
-  }
-
   return (
     <>
       <DashboardHeader
@@ -60,8 +47,8 @@ export default async function AdminPage() {
             Users, Branches &amp; Audit Logs
           </h1>
           <p className="text-sm text-gray-500">
-            Create staff accounts, configure branches, manage roles, and inspect audit
-            trails.
+            Add, suspend, remove, or reset passwords (with forced change on next login)
+            for staff accounts, manage branches, and review audit logs.
           </p>
         </div>
 
@@ -73,66 +60,19 @@ export default async function AdminPage() {
         <Card>
           <CardHeader>
             <CardTitle className="text-base">
-              Registered Users ({(profiles || []).length})
+              Account Management ({(profiles || []).length})
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="divide-y max-h-[420px] overflow-y-auto text-sm">
-              {(profiles || []).map((p) => {
-                const rDef = getRoleDefinition(p.role);
-                return (
-                  <div
-                    key={p.id}
-                    className="py-3 flex flex-wrap items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-semibold text-gray-900 truncate">
-                        {p.full_name || "Unnamed User"}
-                      </p>
-                      <p className="text-xs text-gray-500 truncate">
-                        {p.email} {p.phone ? `• ${p.phone}` : ""}
-                      </p>
-                    </div>
-
-                    <form
-                      action={changeRoleBranchAction}
-                      className="flex flex-wrap items-center gap-2"
-                    >
-                      <input type="hidden" name="user_id" value={p.id} />
-                      <select
-                        name="branch_id"
-                        defaultValue={p.branch_id || ""}
-                        className="h-8 rounded-lg border border-gray-300 bg-white px-2 text-xs"
-                      >
-                        <option value="">No Branch</option>
-                        {branches.map((b: { id: string; name: string }) => (
-                          <option key={b.id} value={b.id}>
-                            {b.name}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        name="role"
-                        defaultValue={p.role}
-                        className={`h-8 rounded-lg border px-2 text-xs font-medium ${rDef.badgeClass}`}
-                      >
-                        <option value="super_admin">Super Admin</option>
-                        <option value="admin">Admin</option>
-                        <option value="branch_manager">Branch Manager</option>
-                        <option value="loan_officer">Loan Officer</option>
-                        <option value="collector">Collector</option>
-                        <option value="client">Client</option>
-                      </select>
-                      <button
-                        type="submit"
-                        className="h-8 px-2.5 rounded-lg border border-gray-300 bg-white text-xs font-medium hover:bg-gray-50"
-                      >
-                        Save
-                      </button>
-                    </form>
-                  </div>
-                );
-              })}
+            <div className="divide-y max-h-[520px] overflow-y-auto text-sm">
+              {(profiles || []).map((p) => (
+                <UserManagementRow
+                  key={p.id}
+                  profile={p}
+                  branches={branches}
+                  currentUserId={current.user.id}
+                />
+              ))}
             </div>
           </CardContent>
         </Card>

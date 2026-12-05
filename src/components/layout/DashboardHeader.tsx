@@ -1,3 +1,4 @@
+import { KeyRound } from "lucide-react";
 import Link from "next/link";
 import { signOut } from "@/lib/actions/auth";
 import {
@@ -10,6 +11,7 @@ import {
 } from "@/lib/utils/roles";
 import { Button } from "@/components/ui/button";
 import { ClientSearchBox } from "@/components/layout/ClientSearchBox";
+import { HumpLogoMark } from "@/components/layout/SiteFooter";
 
 interface DashboardHeaderProps {
   userName?: string | null;
@@ -104,9 +106,7 @@ export function DashboardHeader({
       <div className="max-w-7xl mx-auto px-4 py-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Link href="/dashboard" className="flex items-center gap-2 shrink-0">
-            <div className="w-9 h-9 rounded-lg bg-teal-700 flex items-center justify-center text-white font-bold text-base">
-              H
-            </div>
+            <HumpLogoMark className="w-9 h-9" />
             <div>
               <span className="font-bold text-teal-950 block leading-none">
                 Hump Credit
@@ -128,6 +128,17 @@ export function DashboardHeader({
                 {roleDef.label}
               </span>
             </div>
+
+            {staff && (
+              <Link
+                href="/dashboard/change-password"
+                title="Change Password"
+                className="inline-flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-2.5 min-h-[36px] text-xs font-medium text-gray-700 hover:bg-gray-50 shrink-0"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-teal-700" />
+                <span className="hidden sm:inline">Password</span>
+              </Link>
+            )}
 
             <form action={signOut} className="shrink-0">
               <Button type="submit" variant="outline" size="sm" className="min-h-[36px]">

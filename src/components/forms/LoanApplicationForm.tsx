@@ -8,6 +8,7 @@ import type { ClientRecord } from "@/types/database";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { GhanaCardInput } from "@/components/ui/ghana-card-input";
 import { Label } from "@/components/ui/label";
 
 interface Props {
@@ -19,8 +20,9 @@ export function LoanApplicationForm({ clients, excludedCount = 0 }: Props) {
   const router = useRouter();
   const [principalInput, setPrincipalInput] = useState("2000");
   const [formFeeInput, setFormFeeInput] = useState("0");
-  const [guarantorId, setGuarantorId] = useState("");
   const [guarantorPhone, setGuarantorPhone] = useState("");
+  const [hasCollateral, setHasCollateral] = useState<"no" | "yes">("no");
+  const [collateralIsCash, setCollateralIsCash] = useState<"yes" | "no">("yes");
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
@@ -52,7 +54,9 @@ export function LoanApplicationForm({ clients, excludedCount = 0 }: Props) {
     <div className="grid lg:grid-cols-3 gap-6">
       <Card className="lg:col-span-2">
         <CardHeader>
-          <CardTitle className="text-lg">Application &amp; Guarantor</CardTitle>
+          <CardTitle className="text-lg">
+            Application, Collateral &amp; Guarantor
+          </CardTitle>
           {excludedCount > 0 && (
             <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 mt-2">
               {excludedCount} client(s) are hidden because they already have an active/pending
@@ -61,7 +65,7 @@ export function LoanApplicationForm({ clients, excludedCount = 0 }: Props) {
           )}
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit} className="space-y-5">
             <div className="space-y-1.5">
               <Label htmlFor="client_id">Eligible Client *</Label>
               <select
@@ -136,6 +140,113 @@ export function LoanApplicationForm({ clients, excludedCount = 0 }: Props) {
               />
             </div>
 
+            {/* Collateral Question */}
+            <div className="border-t pt-4 space-y-3">
+              <p className="text-sm font-medium text-gray-800">
+                Collateral Assessment
+              </p>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="has_collateral">
+                  Does the client have collateral? *
+                </Label>
+                <div className="grid grid-cols-2 gap-2 max-w-xs">
+                  <button
+                    type="button"
+                    onClick={() => setHasCollateral("yes")}
+                    className={`h-10 rounded-lg border text-sm font-medium transition ${
+                      hasCollateral === "yes"
+                        ? "bg-teal-700 text-white border-teal-700"
+                        : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
+                    }`}
+                  >
+                    Yes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHasCollateral("no")}
+                    className={`h-10 rounded-lg border text-sm font-medium transition ${
+                      hasCollateral === "no"
+                        ? "bg-teal-700 text-white border-teal-700"
+                        : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
+                    }`}
+                  >
+                    No
+                  </button>
+                </div>
+                <input type="hidden" name="has_collateral" value={hasCollateral} />
+              </div>
+
+              {hasCollateral === "yes" && (
+                <div className="rounded-xl border border-teal-200 bg-teal-50/50 p-4 space-y-3">
+                  <div className="space-y-1.5">
+                    <Label>What is the collateral? Is it Cash? *</Label>
+                    <div className="grid grid-cols-2 gap-2 max-w-sm">
+                      <button
+                        type="button"
+                        onClick={() => setCollateralIsCash("yes")}
+                        className={`h-9 rounded-lg border text-xs sm:text-sm font-medium transition ${
+                          collateralIsCash === "yes"
+                            ? "bg-teal-700 text-white border-teal-700"
+                            : "bg-white text-gray-700 border-gray-300"
+                        }`}
+                      >
+                        Yes — Cash Collateral
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCollateralIsCash("no")}
+                        className={`h-9 rounded-lg border text-xs sm:text-sm font-medium transition ${
+                          collateralIsCash === "no"
+                            ? "bg-teal-700 text-white border-teal-700"
+                            : "bg-white text-gray-700 border-gray-300"
+                        }`}
+                      >
+                        No — Other Asset
+                      </button>
+                    </div>
+                    <input
+                      type="hidden"
+                      name="collateral_is_cash"
+                      value={collateralIsCash}
+                    />
+                  </div>
+
+                  {collateralIsCash === "yes" ? (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="collateral_cash_amount">
+                        Cash Collateral Amount (GHS) *
+                      </Label>
+                      <Input
+                        id="collateral_cash_amount"
+                        name="collateral_cash_amount"
+                        type="number"
+                        min={1}
+                        step="0.01"
+                        placeholder="Enter cash amount in GHS"
+                        required
+                      />
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="collateral_description">
+                        What collateral did the client bring? *
+                      </Label>
+                      <textarea
+                        id="collateral_description"
+                        name="collateral_description"
+                        rows={3}
+                        required
+                        placeholder="Describe the collateral item (e.g. Deep freezer, generator, land title, motor serial number, estimated value)..."
+                        className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Guarantor Section */}
             <div className="border-t pt-4">
               <p className="text-sm font-medium text-gray-800 mb-3">
                 Guarantor Details (Guarantor cannot take a loan while this loan is unpaid)
@@ -165,22 +276,16 @@ export function LoanApplicationForm({ clients, excludedCount = 0 }: Props) {
                     required
                   />
                 </div>
-                <div className="space-y-1.5">
+                <div className="space-y-1.5 sm:col-span-2">
                   <Label htmlFor="guarantor_national_id">
-                    Guarantor Ghana Card (Numbers only, optional)
+                    Guarantor Ghana Card (optional — GHA-000000000-0)
                   </Label>
-                  <Input
+                  <GhanaCardInput
                     id="guarantor_national_id"
                     name="guarantor_national_id"
-                    inputMode="numeric"
-                    value={guarantorId}
-                    onChange={(e) =>
-                      setGuarantorId(e.target.value.replace(/[^0-9]/g, ""))
-                    }
-                    placeholder="Digits only"
                   />
                 </div>
-                <div className="space-y-1.5">
+                <div className="space-y-1.5 sm:col-span-2">
                   <Label htmlFor="guarantor_relationship">Relationship *</Label>
                   <Input
                     id="guarantor_relationship"

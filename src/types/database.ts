@@ -44,6 +44,9 @@ export interface Profile {
   phone: string | null;
   branch_id?: string | null;
   is_active?: boolean;
+  must_change_password?: boolean;
+  suspended_at?: string | null;
+  suspended_reason?: string | null;
   created_at: string;
 }
 
@@ -96,6 +99,10 @@ export interface LoanApplication {
   rejection_reason: string | null;
   appraisal_notes?: string | null;
   risk_flag?: string | null;
+  has_collateral?: boolean;
+  collateral_type?: string | null;
+  collateral_cash_amount?: number | null;
+  collateral_description?: string | null;
   status: string;
   created_by: string | null;
   created_at: string;
@@ -122,6 +129,10 @@ export interface Loan {
   deposit_settled_at: string | null;
   closed_reason?: string | null;
   restructured_from_loan_id?: string | null;
+  has_collateral?: boolean;
+  collateral_type?: string | null;
+  collateral_cash_amount?: number | null;
+  collateral_description?: string | null;
   status: string;
   disbursed_at: string | null;
   created_at: string;

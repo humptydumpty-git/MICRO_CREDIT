@@ -253,8 +253,7 @@ export async function createClientRecord(formData: FormData): Promise<{
       });
     }
 
-    // Automatically provision Client Portal login (Full Name + Ghana Card digits)
-    await supabase.rpc("mc_provision_client_portal", { p_client_id: inserted.id });
+    // Client Portal login becomes active ONLY after their loan is approved & disbursed.
 
     await supabase.from("audit_logs").insert({
       user_id: user.id,
@@ -274,7 +273,8 @@ export async function createClientRecord(formData: FormData): Promise<{
 
     return {
       success: true,
-      message: "Client registered and portal access provisioned.",
+      message:
+        "Client registered. Portal login will activate automatically once their loan is disbursed.",
       clientId: inserted.id,
     };
   } catch (err) {

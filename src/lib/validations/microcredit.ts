@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+const ghanaCardRegex = /^GHA-[0-9]{9}-[0-9]$/;
+
 export const clientKycSchema = z.object({
   full_name: z
     .string()
@@ -16,9 +18,10 @@ export const clientKycSchema = z.object({
   national_id: z
     .string()
     .trim()
+    .toUpperCase()
     .regex(
-      /^[0-9]{6,20}$/,
-      "Ghana Card / ID must contain numbers only (no letters, hyphens, or symbols)"
+      ghanaCardRegex,
+      "Ghana Card must follow GHA-000000000-0 (10 digits after GHA-)"
     ),
   address: z.string().trim().min(3, "Address is required"),
   occupation: z.string().trim().min(2, "Occupation is required"),
@@ -26,28 +29,53 @@ export const clientKycSchema = z.object({
   form_fee: z.coerce.number().min(0, "Form fee must be 0 or greater").default(0),
 });
 
-export const loanApplicationSchema = z.object({
-  client_id: z.string().uuid("Please select an eligible client"),
-  principal: z.coerce
-    .number()
-    .min(100, "Minimum loan amount is GHS 100")
-    .max(100000, "Maximum loan amount is GHS 100,000"),
-  form_fee: z.coerce.number().min(0, "Form fee must be 0 or greater").default(0),
-  purpose: z.string().trim().min(3, "Loan purpose is required"),
-  guarantor_name: z.string().trim().min(2, "Guarantor name is required"),
-  guarantor_phone: z
-    .string()
-    .trim()
-    .regex(/^\+?[0-9]{9,15}$/, "Enter a valid guarantor phone number"),
-  guarantor_national_id: z
-    .string()
-    .trim()
-    .regex(/^[0-9]{6,20}$/, "Guarantor ID must contain numbers only")
-    .optional()
-    .or(z.literal("")),
-  guarantor_relationship: z.string().trim().min(2, "Relationship is required"),
-  initial_status: z.enum(["submitted", "draft"]).optional().default("submitted"),
-});
+export const loanApplicationSchema = z
+  .object({
+    client_id: z.string().uuid("Please select an eligible client"),
+    principal: z.coerce
+      .number()
+      .min(100, "Minimum loan amount is GHS 100")
+      .max(100000, "Maximum loan amount is GHS 100,000"),
+    form_fee: z.coerce.number().min(0, "Form fee must be 0 or greater").default(0),
+    purpose: z.string().trim().min(3, "Loan purpose is required"),
+    guarantor_name: z.string().trim().min(2, "Guarantor name is required"),
+    guarantor_phone: z
+      .string()
+      .trim()
+      .regex(/^\+?[0-9]{9,15}$/, "Enter a valid guarantor phone number"),
+    guarantor_national_id: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(ghanaCardRegex, "Guarantor Ghana Card must follow GHA-000000000-0")
+      .optional()
+      .or(z.literal("")),
+    guarantor_relationship: z.string().trim().min(2, "Relationship is required"),
+    has_collateral: z.enum(["yes", "no"]).default("no"),
+    collateral_is_cash: z.enum(["yes", "no"]).optional().default("yes"),
+    collateral_cash_amount: z.coerce.number().min(0).optional().default(0),
+    collateral_description: z.string().trim().optional().or(z.literal("")),
+    initial_status: z.enum(["submitted", "draft"]).optional().default("submitted"),
+  })
+  .superRefine((data, ctx) => {
+    if (data.has_collateral === "yes") {
+      if (data.collateral_is_cash === "yes") {
+        if (!data.collateral_cash_amount || data.collateral_cash_amount <= 0) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["collateral_cash_amount"],
+            message: "Please enter the cash collateral amount (GHS)",
+          });
+        }
+      } else if (!data.collateral_description || data.collateral_description.length < 3) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["collateral_description"],
+          message: "Please describe the collateral brought by the client",
+        });
+      }
+    }
+  });
 
 export const paymentSchema = z.object({
   loan_id: z.string().uuid("Please select a valid loan"),

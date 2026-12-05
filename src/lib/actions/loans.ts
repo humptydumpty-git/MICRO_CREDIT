@@ -71,6 +71,10 @@ export async function createLoanApplication(formData: FormData): Promise<{
     guarantor_phone: formData.get("guarantor_phone"),
     guarantor_national_id: formData.get("guarantor_national_id") || "",
     guarantor_relationship: formData.get("guarantor_relationship"),
+    has_collateral: formData.get("has_collateral") || "no",
+    collateral_is_cash: formData.get("collateral_is_cash") || "yes",
+    collateral_cash_amount: formData.get("collateral_cash_amount") || 0,
+    collateral_description: formData.get("collateral_description") || "",
     initial_status: formData.get("initial_status") || "submitted",
   });
 
@@ -169,6 +173,13 @@ export async function createLoanApplication(formData: FormData): Promise<{
       }
     }
 
+    const hasCollateral = parsed.data.has_collateral === "yes";
+    const collateralType = hasCollateral
+      ? parsed.data.collateral_is_cash === "yes"
+        ? "cash"
+        : "asset"
+      : null;
+
     const { data: inserted, error } = await supabase
       .from("loan_applications")
       .insert({
@@ -186,6 +197,16 @@ export async function createLoanApplication(formData: FormData): Promise<{
         guarantor_phone: parsed.data.guarantor_phone,
         guarantor_national_id: parsed.data.guarantor_national_id || null,
         guarantor_relationship: parsed.data.guarantor_relationship,
+        has_collateral: hasCollateral,
+        collateral_type: collateralType,
+        collateral_cash_amount:
+          hasCollateral && collateralType === "cash"
+            ? parsed.data.collateral_cash_amount
+            : 0,
+        collateral_description:
+          hasCollateral && collateralType === "asset"
+            ? parsed.data.collateral_description
+            : null,
         status: parsed.data.initial_status,
         created_by: user.id,
       })
@@ -527,6 +548,10 @@ export async function disburseLoan(
         weekly_installment: calc.weeklyInstallment,
         outstanding_balance: calc.totalRepayable,
         deposit_status: "held",
+        has_collateral: Boolean(app.has_collateral),
+        collateral_type: app.collateral_type || null,
+        collateral_cash_amount: Number(app.collateral_cash_amount || 0),
+        collateral_description: app.collateral_description || null,
         status: "active",
         disbursed_at: nowIso,
       })
@@ -625,6 +650,11 @@ export async function disburseLoan(
       .from("loan_applications")
       .update({ status: "disbursed" })
       .eq("id", applicationId);
+
+    // Activate client portal login ONLY once their loan is approved & disbursed
+    await supabase.rpc("mc_provision_client_portal", {
+      p_client_id: app.client_id,
+    });
 
     await supabase.from("audit_logs").insert({
       user_id: user.id,
