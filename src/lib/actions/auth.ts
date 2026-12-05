@@ -56,10 +56,20 @@ export async function signIn(_prevState: AuthResult, formData: FormData): Promis
 
   try {
     const supabase = await createClient();
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
 
     if (error) {
       return { success: false, message: error.message };
+    }
+
+    if (data.user) {
+      await supabase.from("audit_logs").insert({
+        user_id: data.user.id,
+        action: "staff_login",
+        entity_type: "auth",
+        entity_id: data.user.id,
+        details: { email },
+      });
     }
   } catch (err) {
     return {
@@ -109,7 +119,7 @@ export async function clientPortalSignIn(
       };
     }
 
-    const { error: signInError } = await supabase.auth.signInWithPassword({
+    const { data: signInData, error: signInError } = await supabase.auth.signInWithPassword({
       email: String(portalEmail),
       password: nationalId,
     });
@@ -119,6 +129,16 @@ export async function clientPortalSignIn(
         success: false,
         message: "Invalid credentials. Confirm your Full Name and numeric Ghana Card.",
       };
+    }
+
+    if (signInData.user) {
+      await supabase.from("audit_logs").insert({
+        user_id: signInData.user.id,
+        action: "client_portal_login",
+        entity_type: "auth",
+        entity_id: signInData.user.id,
+        details: { full_name: fullName },
+      });
     }
   } catch (err) {
     return {

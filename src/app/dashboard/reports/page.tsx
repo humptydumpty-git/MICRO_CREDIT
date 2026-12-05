@@ -59,7 +59,7 @@ export default async function ReportsPage() {
   (overdueSchedules || []).forEach((s) => {
     const dueMs = new Date(s.due_date).getTime();
     const diffDays = Math.floor((today.getTime() - dueMs) / (1000 * 60 * 60 * 24));
-    const bal = Math.max(0, Number(s.expected_amount) - Number(s.paid_amount));
+    const bal = Math.max(0, Number(s.amount_due) - Number(s.amount_paid || 0));
     if (diffDays <= 7) aging.d1_7 += bal;
     else if (diffDays <= 30) aging.d8_30 += bal;
     else aging.d31_plus += bal;
@@ -87,7 +87,7 @@ export default async function ReportsPage() {
       loan?.clients?.phone || "",
       s.week_number,
       s.due_date,
-      Number(s.expected_amount) - Number(s.paid_amount),
+      Number(s.amount_due) - Number(s.amount_paid || 0),
       s.status,
     ];
   });
@@ -244,7 +244,7 @@ export default async function ReportsPage() {
                           <td className="py-2.5 pr-4 text-red-600">{s.due_date}</td>
                           <td className="py-2.5 pr-4 font-semibold text-red-700">
                             {formatCurrency(
-                              Number(s.expected_amount) - Number(s.paid_amount)
+                              Number(s.amount_due) - Number(s.amount_paid || 0)
                             )}
                           </td>
                           <td className="py-2.5">

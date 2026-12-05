@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Award, FileText } from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentUser } from "@/lib/actions/auth";
 import { formatCurrency } from "@/lib/calculations/loan";
@@ -8,12 +8,15 @@ import {
   canApproveLoans,
   canDisburseLoans,
   canRecordPayments,
+  isAdminOrManager,
   isStaff,
   normalizeRole,
 } from "@/lib/utils/roles";
 import { ApproveDisburseActions } from "@/components/loans/ApproveDisburseActions";
 import { DepositActionsCard } from "@/components/loans/DepositActionsCard";
 import { LoanAgreementCard } from "@/components/loans/LoanAgreementCard";
+import { LoanAppraisalForm } from "@/components/loans/LoanAppraisalForm";
+import { LoanRiskControlsCard } from "@/components/loans/LoanRiskControlsCard";
 import { DashboardHeader } from "@/components/layout/DashboardHeader";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
@@ -30,7 +33,6 @@ export default async function LoanOrApplicationDetailPage({
   const staff = isStaff(role);
   const supabase = await createClient();
 
-  // Try as disbursed loan first
   const { data: loan } = await supabase
     .from("loans")
     .select("*, clients(id, full_name, phone, national_id, address)")
@@ -46,10 +48,11 @@ export default async function LoanOrApplicationDetailPage({
           .eq("loan_id", loan.id)
           .order("week_number", { ascending: true }),
         supabase
-          .from("repayments")
+          .from("transactions")
           .select("*")
           .eq("loan_id", loan.id)
-          .order("paid_at", { ascending: false }),
+          .eq("type", "repayment")
+          .order("created_at", { ascending: false }),
         supabase
           .from("loan_agreements")
           .select("*")
@@ -69,6 +72,8 @@ export default async function LoanOrApplicationDetailPage({
       (s) => s.status === "paid"
     ).length;
 
+    const unpaidSchedules = (schedules || []).filter((s) => s.status !== "paid");
+
     const fallbackAgreement =
       agreement?.agreement_text ||
       `HUMP CREDIT MICROCREDIT LOAN AGREEMENT\nBorrower: ${
@@ -81,7 +86,7 @@ export default async function LoanOrApplicationDetailPage({
         Number(loan.deposit_amount)
       )}\nProcessing Fee (3%): ${formatCurrency(
         Number(loan.processing_fee || 0)
-      )}\nWeekly Installment (12 weeks): ${formatCurrency(
+      )}\nWeekly Installment (${(schedules || []).length || 12} weeks): ${formatCurrency(
         Number(loan.weekly_installment)
       )}`;
 
@@ -103,14 +108,32 @@ export default async function LoanOrApplicationDetailPage({
               Back to Loans
             </Link>
 
-            {canRecordPayments(role) && loan.status === "active" && (
+            <div className="flex flex-wrap gap-2">
               <Link
-                href={`/dashboard/repayments?loan=${loan.id}`}
-                className="px-4 py-2 rounded-lg bg-teal-700 text-white text-sm font-medium hover:bg-teal-800"
+                href={`/dashboard/loans/${loan.id}/voucher`}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-gray-300 bg-white text-xs sm:text-sm font-medium text-gray-700 hover:bg-gray-50"
               >
-                Record Repayment
+                <FileText className="w-4 h-4 text-teal-700" />
+                Disbursement Voucher
               </Link>
-            )}
+              {loan.status === "closed" && (
+                <Link
+                  href={`/dashboard/loans/${loan.id}/clearance`}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-green-300 bg-green-50 text-xs sm:text-sm font-medium text-green-800 hover:bg-green-100"
+                >
+                  <Award className="w-4 h-4" />
+                  Clearance Letter
+                </Link>
+              )}
+              {canRecordPayments(role) && loan.status === "active" && (
+                <Link
+                  href={`/dashboard/repayments?loan=${loan.id}`}
+                  className="px-4 py-2 rounded-lg bg-teal-700 text-white text-xs sm:text-sm font-medium hover:bg-teal-800"
+                >
+                  Record Repayment
+                </Link>
+              )}
+            </div>
           </div>
 
           <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-4">
@@ -141,7 +164,7 @@ export default async function LoanOrApplicationDetailPage({
                   {formatCurrency(Number(loan.principal))}
                 </p>
                 <p className="text-xs text-gray-500 capitalize">
-                  Status: {loan.status}
+                  Status: {loan.status.replace("_", " ")}
                 </p>
               </CardContent>
             </Card>
@@ -178,16 +201,20 @@ export default async function LoanOrApplicationDetailPage({
             <Card>
               <CardHeader className="pb-1">
                 <CardTitle className="text-xs text-gray-500">
-                  Fees (3% + Form)
+                  Fees &amp; Penalties
                 </CardTitle>
               </CardHeader>
               <CardContent>
                 <p className="text-lg font-bold text-indigo-700">
                   {formatCurrency(
-                    Number(loan.processing_fee || 0) + Number(loan.form_fee || 0)
+                    Number(loan.processing_fee || 0) +
+                      Number(loan.form_fee || 0) +
+                      Number(loan.penalty_amount || 0)
                   )}
                 </p>
-                <p className="text-xs text-gray-500">Collected revenue</p>
+                <p className="text-xs text-gray-500">
+                  3% + Form{Number(loan.penalty_amount || 0) > 0 ? " + Penalty" : ""}
+                </p>
               </CardContent>
             </Card>
           </div>
@@ -197,7 +224,7 @@ export default async function LoanOrApplicationDetailPage({
               <Card>
                 <CardHeader>
                   <CardTitle className="text-base">
-                    12-Week Repayment Schedule ({paidWeeksCount}/12 Paid)
+                    Repayment Schedule ({paidWeeksCount}/{(schedules || []).length} Paid)
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
@@ -207,7 +234,7 @@ export default async function LoanOrApplicationDetailPage({
                         <tr className="border-b text-left text-gray-500">
                           <th className="py-2 pr-4 font-medium">Week</th>
                           <th className="py-2 pr-4 font-medium">Due Date</th>
-                          <th className="py-2 pr-4 font-medium">Expected</th>
+                          <th className="py-2 pr-4 font-medium">Amount Due</th>
                           <th className="py-2 pr-4 font-medium">Paid</th>
                           <th className="py-2 font-medium">Status</th>
                         </tr>
@@ -220,10 +247,15 @@ export default async function LoanOrApplicationDetailPage({
                             </td>
                             <td className="py-2.5 pr-4 text-gray-600">{s.due_date}</td>
                             <td className="py-2.5 pr-4">
-                              {formatCurrency(Number(s.expected_amount))}
+                              {formatCurrency(Number(s.amount_due))}
+                              {Number(s.penalty_fee || 0) > 0 && (
+                                <span className="text-[10px] text-red-600 block">
+                                  Incl. penalty {formatCurrency(Number(s.penalty_fee))}
+                                </span>
+                              )}
                             </td>
                             <td className="py-2.5 pr-4 text-teal-700 font-medium">
-                              {formatCurrency(Number(s.paid_amount))}
+                              {formatCurrency(Number(s.amount_paid || 0))}
                             </td>
                             <td className="py-2.5">
                               <span
@@ -232,6 +264,8 @@ export default async function LoanOrApplicationDetailPage({
                                     ? "bg-green-100 text-green-800"
                                     : s.status === "partial"
                                     ? "bg-amber-100 text-amber-800"
+                                    : s.status === "overdue"
+                                    ? "bg-red-100 text-red-800"
                                     : "bg-gray-100 text-gray-700"
                                 }`}
                               >
@@ -260,24 +294,32 @@ export default async function LoanOrApplicationDetailPage({
                       {repayments.map((r) => (
                         <div
                           key={r.id}
-                          className="py-2.5 flex items-center justify-between"
+                          className="py-2.5 flex items-center justify-between gap-2"
                         >
                           <div>
                             <span className="font-medium capitalize">
-                              {r.payment_method.replace("_", " ")}
+                              {(r.payment_method || "cash").replace("_", " ")}
                             </span>
-                            {r.reference_no && (
+                            {r.reference && (
                               <span className="text-xs text-gray-500 ml-2">
-                                Ref: {r.reference_no}
+                                Ref: {r.reference}
                               </span>
                             )}
                             <span className="text-xs text-gray-400 block">
-                              {new Date(r.paid_at).toLocaleString()}
+                              {new Date(r.created_at).toLocaleString()}
                             </span>
                           </div>
-                          <span className="font-semibold text-teal-700">
-                            {formatCurrency(Number(r.amount))}
-                          </span>
+                          <div className="text-right">
+                            <span className="font-semibold text-teal-700 block">
+                              {formatCurrency(Number(r.amount))}
+                            </span>
+                            <Link
+                              href={`/dashboard/repayments/${r.id}/receipt`}
+                              className="text-[11px] text-teal-700 hover:underline"
+                            >
+                              Print Receipt
+                            </Link>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -296,6 +338,19 @@ export default async function LoanOrApplicationDetailPage({
                 canApply={canRecordPayments(role) || canApproveLoans(role)}
                 canRefund={canDisburseLoans(role) || canApproveLoans(role)}
               />
+
+              {staff && (
+                <LoanRiskControlsCard
+                  loanId={loan.id}
+                  loanStatus={loan.status}
+                  outstandingBalance={Number(loan.outstanding_balance)}
+                  interestAmount={Number(loan.interest_amount)}
+                  unpaidSchedules={unpaidSchedules}
+                  canAssessPenalty={canApproveLoans(role)}
+                  canSettleEarly={canRecordPayments(role)}
+                  isAdminOrManager={isAdminOrManager(role)}
+                />
+              )}
 
               <LoanAgreementCard
                 loanId={loan.id}
@@ -381,7 +436,7 @@ export default async function LoanOrApplicationDetailPage({
                 10% Deposit / 3% Processing Fee / Form Fee
               </span>
               <span className="font-medium">
-                {formatCurrency(Number(app.deposit_required))} /{" "}
+                {formatCurrency(Number(app.deposit_amount))} /{" "}
                 {formatCurrency(Number(app.processing_fee || 0))} /{" "}
                 {formatCurrency(Number(app.form_fee || 0))}
               </span>
@@ -416,6 +471,14 @@ export default async function LoanOrApplicationDetailPage({
             )}
           </CardContent>
         </Card>
+
+        {staff && canApproveLoans(role) && (
+          <LoanAppraisalForm
+            applicationId={app.id}
+            initialNotes={app.appraisal_notes || ""}
+            initialRiskFlag={app.risk_flag || "low"}
+          />
+        )}
 
         {staff && (
           <ApproveDisburseActions

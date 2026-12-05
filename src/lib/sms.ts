@@ -20,25 +20,70 @@ export type MicrocreditSmsEvent =
 export async function sendMicrocreditSms(
   to: string | string[],
   event: MicrocreditSmsEvent,
-  data: Record<string, unknown>
+  data: Record<string, unknown>,
+  sentBy?: string | null
 ) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const recipients = Array.isArray(to) ? to : [to];
 
   if (!url || !anonKey) {
-    console.warn("[HUMPCREDIT SMS] Missing Supabase env vars; SMS skipped:", { event, to });
+    console.warn("[HUMPCREDIT SMS] Missing Supabase env vars; SMS skipped:", {
+      event,
+      to,
+    });
     return { skipped: true };
   }
 
   const supabase = createClient(url, anonKey);
-  const { data: result, error } = await supabase.functions.invoke("send-sms", {
-    body: { event, to, data },
-  });
 
-  if (error) {
-    console.error("[HUMPCREDIT SMS Error]:", error);
-    throw error;
+  try {
+    const { data: result, error } = await supabase.functions.invoke("send-sms", {
+      body: { event, to, data },
+    });
+
+    const status = error ? "failed" : "sent";
+    try {
+      await Promise.all(
+        recipients.map((phone) =>
+          supabase.from("sms_logs").insert({
+            recipient_phone: String(phone),
+            template_key: event,
+            payload: data,
+            status,
+            provider_response: result ?? null,
+            error_message: error ? error.message : null,
+            sent_by: sentBy || null,
+          })
+        )
+      );
+    } catch {
+      // ignore sms_logs insert error if unauthenticated
+    }
+
+    if (error) {
+      console.error("[HUMPCREDIT SMS Error]:", error);
+      throw error;
+    }
+
+    return result;
+  } catch (err) {
+    try {
+      await Promise.all(
+        recipients.map((phone) =>
+          supabase.from("sms_logs").insert({
+            recipient_phone: String(phone),
+            template_key: event,
+            payload: data,
+            status: "failed",
+            error_message: err instanceof Error ? err.message : "Unknown SMS error",
+            sent_by: sentBy || null,
+          })
+        )
+      );
+    } catch {
+      // ignore
+    }
+    throw err;
   }
-
-  return result;
 }

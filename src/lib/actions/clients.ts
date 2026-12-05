@@ -287,7 +287,8 @@ export async function createClientRecord(formData: FormData): Promise<{
 
 export async function updateClientKycStatus(
   clientId: string,
-  kycStatus: KycStatus
+  kycStatus: KycStatus,
+  kycNotes?: string
 ): Promise<{ success: boolean; message: string }> {
   try {
     const supabase = await createClient();
@@ -309,9 +310,16 @@ export async function updateClientKycStatus(
       return { success: false, message: "Insufficient permissions to update KYC status." };
     }
 
+    const updatePayload: { kyc_status: KycStatus; kyc_notes?: string } = {
+      kyc_status: kycStatus,
+    };
+    if (kycNotes !== undefined) {
+      updatePayload.kyc_notes = kycNotes.trim();
+    }
+
     const { error } = await supabase
       .from("clients")
-      .update({ kyc_status: kycStatus })
+      .update(updatePayload)
       .eq("id", clientId);
 
     if (error) {
@@ -323,7 +331,7 @@ export async function updateClientKycStatus(
       action: "kyc_status_updated",
       entity_type: "client",
       entity_id: clientId,
-      details: { kyc_status: kycStatus },
+      details: { kyc_status: kycStatus, kyc_notes: kycNotes || null },
     });
 
     revalidatePath(`/dashboard/clients/${clientId}`);
