@@ -382,13 +382,21 @@ export default async function LoanOrApplicationDetailPage({
   }
 
   // Otherwise try as loan application
-  const { data: app } = await supabase
-    .from("loan_applications")
-    .select("*, clients(id, full_name, phone, national_id, kyc_status)")
-    .eq("id", id)
-    .maybeSingle();
+  const [{ data: app }, { data: govSettings }] = await Promise.all([
+    supabase
+      .from("loan_applications")
+      .select("*, clients(id, full_name, phone, national_id, kyc_status)")
+      .eq("id", id)
+      .maybeSingle(),
+    supabase.from("mc_system_settings").select("*").eq("id", 1).maybeSingle(),
+  ]);
 
   if (!app) notFound();
+
+  const makerCheckerActive = govSettings?.maker_checker_enabled ?? true;
+  const managerLimit = Number(govSettings?.branch_manager_approval_limit ?? 5000);
+  const requiresSuperAdmin = Number(app.principal) > managerLimit;
+  const isMakerSameAsViewer = makerCheckerActive && app.created_by === current.user.id;
 
   const client = app.clients as unknown as {
     id: string;
@@ -502,6 +510,25 @@ export default async function LoanOrApplicationDetailPage({
                 Rejection reason: {app.rejection_reason}
               </div>
             )}
+            <div className="sm:col-span-2 rounded-lg bg-indigo-50/70 border border-indigo-200 p-3 text-xs text-indigo-950 space-y-1">
+              <div>
+                <strong>Governance &amp; Approval Tier:</strong>{" "}
+                {requiresSuperAdmin
+                  ? `Principal exceeds GHS ${managerLimit.toLocaleString()} — requires Super Admin approval.`
+                  : `Within Branch Manager / Admin limit (≤ GHS ${managerLimit.toLocaleString()}).`}
+                {isMakerSameAsViewer && (
+                  <span className="block text-amber-800 font-medium mt-0.5">
+                    Maker–Checker Active: You created this application, so another
+                    Manager or Super Admin must approve it.
+                  </span>
+                )}
+              </div>
+              <div className="text-teal-800">
+                <strong>Savings Auto-Link:</strong> Approving &amp; disbursing this loan
+                automatically ensures a Client Savings Account exists and credits the
+                10% deposit ({formatCurrency(Number(app.deposit_amount))}) into it.
+              </div>
+            </div>
           </CardContent>
         </Card>
 

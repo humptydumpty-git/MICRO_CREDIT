@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { getCurrentUser } from "@/lib/actions/auth";
 import { updateClientKycStatus } from "@/lib/actions/clients";
 import { formatCurrency } from "@/lib/calculations/loan";
+import { computeBorrowerCreditScore } from "@/lib/calculations/creditScore";
 import {
   canApproveLoans,
   canCreateClient,
@@ -38,6 +39,7 @@ export default async function ClientDetailPage({
     { data: documents },
     { data: loans },
     { data: applications },
+    { data: savingsAccount },
     { data: officers },
   ] = await Promise.all([
     supabase.from("clients").select("*").eq("id", id).maybeSingle(),
@@ -56,6 +58,11 @@ export default async function ClientDetailPage({
       .select("*")
       .eq("client_id", id)
       .order("created_at", { ascending: false }),
+    supabase
+      .from("mc_savings_accounts")
+      .select("*")
+      .eq("client_id", id)
+      .maybeSingle(),
     isAdminOrManager(role)
       ? supabase
           .from("profiles")
@@ -66,6 +73,16 @@ export default async function ClientDetailPage({
   ]);
 
   if (!client) notFound();
+
+  const loanIds = (loans || []).map((l) => l.id);
+  const { data: loanSchedules } = loanIds.length
+    ? await supabase
+        .from("repayment_schedules")
+        .select("loan_id, due_date, status, paid_at")
+        .in("loan_id", loanIds)
+    : { data: [] };
+
+  const creditScore = computeBorrowerCreditScore(loans || [], loanSchedules || []);
 
   const docsWithUrls = await Promise.all(
     (documents || []).map(async (doc) => {
@@ -215,6 +232,63 @@ export default async function ClientDetailPage({
                   initialNotes={client.kyc_notes || ""}
                 />
               )}
+
+              <div className="border-t pt-4 grid sm:grid-cols-2 gap-3">
+                <div className="rounded-xl border border-gray-200 bg-gray-50 p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs text-gray-500">Borrower Credit Tier</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${creditScore.badgeClass}`}
+                    >
+                      {creditScore.tier} ({creditScore.score}/100)
+                    </span>
+                  </div>
+                  <p className="text-xs text-gray-600 mt-1.5">
+                    On-time rate: <strong>{creditScore.onTimeRate}%</strong> • Closed
+                    loans: <strong>{creditScore.completedLoans}</strong> • Suggested limit:{" "}
+                    <strong>{formatCurrency(creditScore.recommendedLimit)}</strong>
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-teal-200 bg-teal-50/50 p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs text-teal-900 font-medium">
+                      Savings Wallet
+                    </span>
+                    {savingsAccount ? (
+                      <Link
+                        href={`/dashboard/savings/${savingsAccount.id}/statement`}
+                        className="text-[11px] font-semibold text-teal-700 hover:underline"
+                      >
+                        {savingsAccount.account_number} (Passbook)
+                      </Link>
+                    ) : (
+                      <Link
+                        href="/dashboard/savings"
+                        className="text-[11px] font-semibold text-teal-700 hover:underline"
+                      >
+                        Open Optional Savings
+                      </Link>
+                    )}
+                  </div>
+                  {savingsAccount ? (
+                    <p className="text-xs text-gray-700 mt-1.5">
+                      Available:{" "}
+                      <strong className="text-emerald-700">
+                        {formatCurrency(Number(savingsAccount.available_balance || 0))}
+                      </strong>{" "}
+                      • Locked 10% Deposit:{" "}
+                      <strong className="text-amber-700">
+                        {formatCurrency(Number(savingsAccount.locked_deposit_balance || 0))}
+                      </strong>
+                    </p>
+                  ) : (
+                    <p className="text-xs text-gray-500 mt-1.5">
+                      No savings account yet (auto-created if a loan is approved).
+                    </p>
+                  )}
+                </div>
+              </div>
 
               <div className="border-t pt-4">
                 <p className="font-semibold text-gray-800 mb-2">

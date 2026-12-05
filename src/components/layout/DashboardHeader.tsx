@@ -21,10 +21,14 @@ interface DashboardHeaderProps {
     | "clients"
     | "groups"
     | "loans"
+    | "savings"
+    | "collections"
     | "repayments"
+    | "collateral"
     | "accounting"
     | "reports"
     | "sms"
+    | "support"
     | "payroll"
     | "admin";
 }
@@ -64,14 +68,32 @@ export function DashboardHeader({
       visible: true,
     },
     {
+      key: "savings",
+      label: role === "client" ? "My Savings" : "Savings",
+      href: "/dashboard/savings",
+      visible: true,
+    },
+    {
+      key: "collections",
+      label: "Field Route",
+      href: "/dashboard/collections",
+      visible: canRecordPayments(role),
+    },
+    {
       key: "repayments",
       label: role === "client" ? "My Payments" : "Repayments",
       href: "/dashboard/repayments",
       visible: canRecordPayments(role) || role === "client",
     },
     {
+      key: "collateral",
+      label: "Collateral",
+      href: "/dashboard/collateral",
+      visible: staff,
+    },
+    {
       key: "accounting",
-      label: "Accounting",
+      label: "Accounting & P&L",
       href: "/dashboard/accounting",
       visible: canViewReports(role),
     },
@@ -88,6 +110,12 @@ export function DashboardHeader({
       visible: staff,
     },
     {
+      key: "support",
+      label: role === "client" ? "Requests & Help" : "Support Inbox",
+      href: "/dashboard/support",
+      visible: true,
+    },
+    {
       key: "payroll",
       label: "Payroll",
       href: "/dashboard/payroll",
@@ -95,7 +123,7 @@ export function DashboardHeader({
     },
     {
       key: "admin",
-      label: "Admin & Branches",
+      label: "Admin & Rules",
       href: "/dashboard/admin",
       visible: canManageUsers(role),
     },

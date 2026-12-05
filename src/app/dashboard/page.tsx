@@ -48,21 +48,25 @@ export default async function DashboardPage() {
       .eq("user_id", user.id)
       .maybeSingle();
 
-    const { data: myLoans } = myClient
-      ? await supabase
+  const [{ data: myLoans }, { data: myApps }, { data: mySavings }] = myClient
+    ? await Promise.all([
+        supabase
           .from("loans")
           .select("*")
           .eq("client_id", myClient.id)
-          .order("created_at", { ascending: false })
-      : { data: [] };
-
-    const { data: myApps } = myClient
-      ? await supabase
+          .order("created_at", { ascending: false }),
+        supabase
           .from("loan_applications")
           .select("*")
           .eq("client_id", myClient.id)
-          .order("created_at", { ascending: false })
-      : { data: [] };
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("mc_savings_accounts")
+          .select("*")
+          .eq("client_id", myClient.id)
+          .maybeSingle(),
+      ])
+    : [{ data: [] }, { data: [] }, { data: null }];
 
     const { data: mySchedules } = myLoans?.length
       ? await supabase
@@ -98,12 +102,20 @@ export default async function DashboardPage() {
               </h1>
               <p className="text-sm text-teal-100 mt-1">{roleDef.summary}</p>
             </div>
-            <Link
-              href="/dashboard/loans"
-              className="px-4 py-2 rounded-lg bg-white text-teal-800 text-sm font-semibold hover:bg-teal-50 shrink-0 text-center"
-            >
-              View My Loans &amp; Agreements
-            </Link>
+            <div className="flex flex-wrap gap-2 shrink-0">
+              <Link
+                href="/dashboard/savings"
+                className="px-4 py-2 rounded-lg bg-teal-600 border border-teal-400 text-white text-sm font-semibold hover:bg-teal-500 text-center"
+              >
+                My Savings ({mySavings ? formatCurrency(Number(mySavings.available_balance || 0) + Number(mySavings.locked_deposit_balance || 0)) : "GHS 0.00"})
+              </Link>
+              <Link
+                href="/dashboard/support"
+                className="px-4 py-2 rounded-lg bg-white text-teal-800 text-sm font-semibold hover:bg-teal-50 text-center"
+              >
+                Request Renewal / Help
+              </Link>
+            </div>
           </div>
 
           <div className="grid sm:grid-cols-3 gap-4">

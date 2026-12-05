@@ -105,6 +105,9 @@ export interface LoanApplication {
   collateral_description?: string | null;
   status: string;
   created_by: string | null;
+  appraised_by?: string | null;
+  approved_by?: string | null;
+  approved_at?: string | null;
   created_at: string;
 }
 
@@ -129,6 +132,8 @@ export interface Loan {
   deposit_settled_at: string | null;
   closed_reason?: string | null;
   restructured_from_loan_id?: string | null;
+  restructured_at?: string | null;
+  restructure_notes?: string | null;
   has_collateral?: boolean;
   collateral_type?: string | null;
   collateral_cash_amount?: number | null;
@@ -226,5 +231,128 @@ export interface SmsLogRecord {
   provider_response: Record<string, unknown> | null;
   error_message: string | null;
   sent_by: string | null;
+  created_at: string;
+}
+
+export interface SavingsAccountRecord {
+  id: string;
+  client_id: string;
+  account_number: string;
+  account_type: "voluntary" | "susu" | "loan_linked";
+  available_balance: number;
+  locked_deposit_balance: number;
+  status: "active" | "frozen" | "closed";
+  opened_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SavingsTransactionRecord {
+  id: string;
+  account_id: string;
+  client_id: string;
+  loan_id: string | null;
+  tx_type:
+    | "deposit"
+    | "withdrawal"
+    | "collateral_lock"
+    | "collateral_release"
+    | "collateral_applied"
+    | "interest_credit";
+  amount: number;
+  payment_method: string;
+  reference: string | null;
+  notes: string | null;
+  recorded_by: string | null;
+  created_at: string;
+}
+
+export interface CollectionLogRecord {
+  id: string;
+  loan_id: string;
+  schedule_id: string | null;
+  client_id: string;
+  collector_id: string | null;
+  visit_date: string;
+  outcome: "paid" | "partial" | "promised" | "absent" | "unreachable";
+  promised_date: string | null;
+  amount_collected: number;
+  notes: string | null;
+  created_at: string;
+}
+
+export interface CashHandoverRecord {
+  id: string;
+  collector_id: string;
+  branch_id: string | null;
+  handover_date: string;
+  expected_cash: number;
+  expected_momo: number;
+  submitted_cash: number;
+  submitted_momo: number;
+  variance: number;
+  notes: string | null;
+  status: "pending" | "verified" | "discrepancy";
+  verified_by: string | null;
+  verified_at: string | null;
+  created_at: string;
+}
+
+export interface BranchExpenseRecord {
+  id: string;
+  branch_id: string | null;
+  category: string;
+  description: string;
+  amount: number;
+  payment_method: string;
+  receipt_ref: string | null;
+  expense_date: string;
+  recorded_by: string | null;
+  approved_by: string | null;
+  status: "pending" | "approved" | "rejected";
+  created_at: string;
+}
+
+export interface SystemSettingsRecord {
+  id: number;
+  maker_checker_enabled: boolean;
+  branch_manager_approval_limit: number;
+  updated_by: string | null;
+  updated_at: string;
+}
+
+export interface CollateralRegisterRecord {
+  id: string;
+  loan_id: string | null;
+  application_id: string | null;
+  client_id: string;
+  collateral_type: "cash" | "asset";
+  cash_amount: number;
+  description: string | null;
+  serial_or_ref: string | null;
+  estimated_value: number;
+  custody_status: "pending_intake" | "held_in_vault" | "released" | "seized";
+  custodian_notes: string | null;
+  intake_by: string | null;
+  released_by: string | null;
+  released_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SupportTicketRecord {
+  id: string;
+  client_id: string | null;
+  user_id: string | null;
+  sender_name: string;
+  sender_phone: string | null;
+  ticket_type: "inquiry" | "loan_renewal" | "callback" | "complaint";
+  requested_amount: number | null;
+  subject: string;
+  message: string;
+  status: "open" | "in_progress" | "resolved" | "closed";
+  staff_reply: string | null;
+  replied_by: string | null;
+  replied_at: string | null;
   created_at: string;
 }
